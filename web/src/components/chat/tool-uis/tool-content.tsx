@@ -5,6 +5,7 @@ import { api } from "@/lib/api-client";
 import { VaultItemPicker, type CredentialOption, type PickerConnection } from "@/components/vault-item-picker";
 import type { CredentialTarget, GrantDuration, HitlResponse, SkillCandidate, ToolCall, VaultField } from "@/lib/types";
 import { ApprovalButtons } from "./approval-parts";
+import { credentialItems } from "./credential-tool-ui";
 
 function Label({ children }: { children: React.ReactNode }) {
   return <label className="block text-sm font-medium text-text-tertiary mb-1">{children}</label>;
@@ -330,7 +331,7 @@ type SlotState = { skipped: boolean; skipReason: string; grant: SlotGrant | null
  *  the agent will read). Skipping all of them is allowed. */
 export function CredentialsContent({ te, onResolve }: ToolContentProps) {
   const hitl = te.hitl;
-  const items = hitl?.request.type === "Credentials" ? hitl.request.data.items : [];
+  const items = hitl?.request.type === "Credentials" ? credentialItems(hitl.request.data.items) : [];
   const [slots, setSlots] = useState<Record<string, SlotState>>({});
   if (!hitl || hitl.request.type !== "Credentials") return null;
   const { reason } = hitl.request.data;
