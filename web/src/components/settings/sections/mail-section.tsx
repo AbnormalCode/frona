@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+import { api } from "@/lib/api-client";
 import type { MailConfig, SmtpTls } from "@/lib/config-types";
 import {
   TextInput,
@@ -18,6 +20,8 @@ interface MailSectionProps {
   hasFrontendUrl?: boolean;
 }
 
+type TestState = { kind: "idle" } | { kind: "sending" } | { kind: "ok"; to: string } | { kind: "error"; message: string };
+
 const TLS_OPTIONS: { value: SmtpTls; label: string }[] = [
   { value: "starttls", label: "STARTTLS (usually port 587)" },
   { value: "implicit", label: "Implicit TLS (usually port 465)" },
@@ -26,6 +30,21 @@ const TLS_OPTIONS: { value: SmtpTls; label: string }[] = [
 
 export function MailSection({ mail, onChange, hasFrontendUrl }: MailSectionProps) {
   const configured = mail.smtp_host.trim() !== "";
+  const [test, setTest] = useState<TestState>({ kind: "idle" });
+
+  const sendTest = async () => {
+    setTest({ kind: "sending" });
+    const untouched = typeof mail.smtp_password === "object";
+    try {
+      const res = await api.post<{ sent_to: string }>("/api/config/mail/test", {
+        mail: { ...mail, smtp_password: untouched ? null : mail.smtp_password },
+        keep_saved_password: untouched,
+      });
+      setTest({ kind: "ok", to: res.sent_to });
+    } catch (e) {
+      setTest({ kind: "error", message: e instanceof Error ? e.message : "Failed to send test email" });
+    }
+  };
 
   return (
     <div>
@@ -109,6 +128,26 @@ export function MailSection({ mail, onChange, hasFrontendUrl }: MailSectionProps
               onChange={(from_name) => onChange({ ...mail, from_name })}
               placeholder="Frona"
             />
+
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={sendTest}
+                disabled={test.kind === "sending"}
+                className="rounded-lg border border-border px-3 py-1.5 text-sm text-text-primary hover:bg-surface-hover disabled:opacity-50"
+              >
+                {test.kind === "sending" ? "Sending…" : "Send test email"}
+              </button>
+              {test.kind === "ok" && (
+                <span className="text-sm text-success-text">Test email sent to {test.to}.</span>
+              )}
+              {test.kind === "error" && (
+                <span className="text-sm text-error-text">{test.message}</span>
+              )}
+            </div>
+            <p className="text-xs text-text-tertiary">
+              Sends to your own address using the values above, so you can test before saving.
+            </p>
           </>
         )}
       </SectionPanel>
