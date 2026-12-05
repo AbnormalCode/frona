@@ -30,6 +30,8 @@ pub mod retry_config;
 pub mod tools;
 pub use handle::{Handle, InvalidHandle};
 mod automatic;
+mod binding;
+pub use binding::{BoundRun, RunBinding};
 mod budget;
 mod compaction;
 mod conversation;
@@ -91,7 +93,8 @@ pub use session::{
 
 pub use history::{
     EffectState, HistoryCheckpoint, HistoryCompletion, HistoryEvent, HistoryFailure, HistoryMode,
-    HistoryOperation, HistoryRecord, HistoryWritePhase, PersistenceOutcome, SubmissionCompletion,
+    HistoryOperation, HistoryReader, HistoryRecord, HistoryWriteError, HistoryWritePhase,
+    HistoryWriter, PersistenceOutcome, SubmissionCompletion,
 };
 
 pub use compaction::{

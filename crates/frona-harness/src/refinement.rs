@@ -80,6 +80,22 @@ impl<A> Decision<A> {
 }
 
 impl<T: DeserializeOwned + JsonSchema> Run<'_, Structured<T>> {
+    /// Accept the submitted value when validation succeeds, or return feedback
+    /// to the model for another submission. The outer error stops the run when
+    /// the verifier itself cannot complete. Use `inspect` to transform or retain values.
+    pub async fn verify<E: std::fmt::Debug>(
+        self,
+        mut check: impl AsyncFnMut(&T) -> Result<Result<(), String>, E>,
+    ) -> Result<T, Incomplete<T>> {
+        self.inspect(async move |value| {
+            Ok::<_, E>(match check(&value).await? {
+                Ok(()) => Decision::accept(value),
+                Err(feedback) => Decision::revise(feedback),
+            })
+        })
+        .await
+    }
+
     /// Inspect typed submissions sequentially. The callback can lend mutable
     /// application state across await, including local non-Send state. No task is
     /// spawned; the resulting future is Send when its actual captures permit it.
@@ -91,40 +107,49 @@ impl<T: DeserializeOwned + JsonSchema> Run<'_, Structured<T>> {
     where
         F: AsyncFnMut(T) -> Result<Decision<A>, E>,
     {
-        let mut session = self.manual();
-        let mut retained = None;
-        let outcome = loop {
-            let (action, value) = match next_submission(&mut session).await {
-                Ok(submission) => submission,
-                Err(error) => break Err(error),
-            };
-            let cancellation = session.cancellation_token();
-            session.refinement_progress(RefinementStage::Inspecting);
-            let mut decision = tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => break Err(ManualError::Stop(
-                    ExecutionStop::Cancelled("execution cancelled during inspection".into())
-                )),
-                result = inspector(value) => match result {
-                    Ok(decision) => decision,
-                    Err(error) => break Err(ManualError::Inspector(format!("{error:?}"))),
-                },
-            };
-            if let Some(candidate) = decision.retained_mut().take() {
-                retained = Some(candidate);
-                session.refinement_progress(RefinementStage::Retained);
-            }
-            match decision {
-                Decision::Accept { value, .. } => break session.accept(action, value),
-                Decision::Revise { feedback, .. } => {
-                    if let Err(error) = session.revise(action, feedback) {
-                        break Err(error);
-                    }
+        // Keep the refinement state off enclosing application futures. Hosts
+        // may await database work from inspectors and inference observers on
+        // the same thread; embedding this state grows every caller's frame.
+        Box::pin(async move {
+            let mut session = self.manual();
+            let mut retained = None;
+            let outcome = loop {
+                let (action, value) = match next_submission(&mut session).await {
+                    Ok(submission) => submission,
+                    Err(error) => break Err(error),
+                };
+                let cancellation = session.cancellation_token();
+                session.refinement_progress(RefinementStage::Inspecting);
+                let mut decision = tokio::select! {
+                    biased;
+                    _ = cancellation.cancelled() => break Err(ManualError::Stop(
+                        ExecutionStop::Cancelled("execution cancelled during inspection".into())
+                    )),
+                    result = inspector(value) => match result {
+                        Ok(decision) => decision,
+                        Err(error) => break Err(ManualError::Inspector(format!("{error:?}"))),
+                    },
+                };
+                if let Some(candidate) = decision.retained_mut().take() {
+                    retained = Some(candidate);
+                    session.refinement_progress(RefinementStage::Retained);
                 }
-                Decision::Stop { reason, .. } => break Err(session.stop(reason)),
-                Decision::Abandon { reason, .. } => break Err(ManualError::Abandoned(reason)),
+                match decision {
+                    Decision::Accept { value, .. } => break session.accept(action, value).await,
+                    Decision::Revise { feedback, .. } => {
+                        if let Err(error) = session.revise(action, feedback).await {
+                            break Err(error);
+                        }
+                    }
+                    Decision::Stop { reason, .. } => break Err(session.stop(reason).await),
+                    Decision::Abandon { reason, .. } => break Err(ManualError::Abandoned(reason)),
+                }
+            };
+            match outcome {
+                Ok(value) => Ok(value),
+                Err(reason) => Err(session.incomplete(reason, retained).await),
             }
-        };
-        outcome.map_err(|reason| session.incomplete(reason, retained))
+        })
+        .await
     }
 }
