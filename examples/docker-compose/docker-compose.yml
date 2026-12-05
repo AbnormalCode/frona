@@ -1,6 +1,6 @@
 services:
   frona:
-    image: ghcr.io/fronalabs/frona:latest
+    image: ghcr.io/abnormalcode/frona:v2026.12.0
     ports:
       - "3001:3001"
     volumes:
