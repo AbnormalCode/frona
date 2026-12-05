@@ -76,7 +76,7 @@ describe("mobile header drawers", () => {
   it.each([
     ["Providers", "providers"], ["Models", "models"], ["Skills", "skills"], ["Vault", "vault"],
     ["Search", "search"], ["Voice", "voice"], ["Browser", "browser"], ["Sandbox", "sandbox"],
-    ["Users", "users"], ["Server Settings", "providers"],
+    ["Authentication", "auth"], ["Email", "mail"], ["Users", "users"], ["Server Settings", "providers"],
   ])("closes administration when reselecting %s", async (label, hash) => {
     window.history.replaceState(null, "", `/admin/settings#${hash}`);
     render(<TopBar />);

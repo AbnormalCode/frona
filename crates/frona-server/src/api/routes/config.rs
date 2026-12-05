@@ -1,5 +1,5 @@
 use axum::extract::State;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::Value;
@@ -19,6 +19,56 @@ pub fn router() -> Router<AppState> {
             get(environment_variables),
         )
         .route("/api/config", get(get_config).put(update_config))
+        .route("/api/config/mail/test", post(test_mail))
+}
+
+#[derive(Deserialize)]
+struct TestMailRequest {
+    /// The form's current values, so a config can be tried before it is saved.
+    mail: crate::core::config::MailConfig,
+    /// True when the password field was left untouched in the UI.
+    #[serde(default)]
+    keep_saved_password: bool,
+}
+
+/// Sends a test message to the calling admin's own address (never an arbitrary
+/// recipient, so this can't be used as a mail relay). Errors are returned to the
+/// admin verbatim: they are the whole point of the test.
+async fn test_mail(
+    auth: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<TestMailRequest>,
+) -> Result<Json<Value>, ApiError> {
+    auth.0.require_admin(&state).await?;
+    let caller = state
+        .user_service
+        .find_by_id(&auth.0.user_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("User not found".into()))?;
+
+    let mut mail = req.mail;
+    if req.keep_saved_password {
+        // Reusing the stored secret only when the target is unchanged, so an
+        // admin can't point the saved password at a host they control.
+        let saved = &state.config.mail;
+        if saved.smtp_host.trim() == mail.smtp_host.trim()
+            && saved.smtp_username == mail.smtp_username
+        {
+            mail.smtp_password = saved.smtp_password.clone();
+        }
+    }
+
+    let service = crate::mail::MailService::from_config(&mail)?
+        .ok_or_else(|| AppError::Validation("Enter an SMTP host first.".into()))?;
+    service
+        .send(
+            &caller.email,
+            "Frona test email",
+            "This is a test email from your Frona server. Outbound email is working.\n".into(),
+        )
+        .await?;
+
+    Ok(Json(serde_json::json!({ "sent_to": caller.email })))
 }
 
 async fn environment_variables(_admin: AdminUser) -> Json<Vec<String>> {
