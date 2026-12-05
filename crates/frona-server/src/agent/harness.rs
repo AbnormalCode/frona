@@ -1,3 +1,6 @@
+mod factory;
+pub use factory::{AgentHarness, ChatRunOptions};
+
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -621,41 +624,6 @@ impl Harness {
         Ok(())
     }
 
-    pub async fn resume_with_execution(
-        &self,
-        user_id: &str,
-        chat_id: &str,
-        message_id: &str,
-        execution: NewExecution,
-    ) -> Result<(), AppError> {
-        let cancel_token = self.active_sessions.register(chat_id).await;
-        let generation = self
-            .active_sessions
-            .generation(chat_id, &cancel_token)
-            .await;
-        let builder = Box::new(DefaultConversationBuilder {
-            user_service: self.user_service.clone(),
-            storage_service: self.storage_service.clone(),
-            agent_service: self.agent_service.clone(),
-        });
-        self.run_turn_with_execution(
-            user_id,
-            chat_id,
-            message_id,
-            cancel_token,
-            builder,
-            &[],
-            None,
-            execution,
-            Default::default(),
-        )
-        .await;
-        self.active_sessions
-            .remove_generation(chat_id, generation)
-            .await;
-        Ok(())
-    }
-
     /// Does NOT spawn a resume - the caller dispatches via
     /// `state.task_executor.resume_or_notify(...)` when `should_resume`.
     pub async fn resolve_and_resume(
@@ -777,6 +745,11 @@ impl Harness {
     }
 
     pub async fn resume_all(self: &Arc<Self>) {
+        // Caller-owned runs have no automatic Rust continuation. Finalize their
+        // interrupted records before resuming ordinary chats, never widen tools.
+        if let Err(error) = self.chat_service.interrupt_application_runs().await {
+            tracing::error!(%error, "Failed to finalize interrupted application runs");
+        }
         let executing: Vec<Message> = self.chat_service.find_executing_chat_messages().await;
         if executing.is_empty() {
             return;
