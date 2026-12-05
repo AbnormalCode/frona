@@ -1,0 +1,34 @@
+name: Apt pins
+
+# build/pkgs/*-apt.txt pin exact Debian versions. Debian removes superseded
+# point-release versions from its mirrors, so a pin can go stale without any
+# change in this repo (this broke the Release workflow on 2026-12-05). Check
+# them when they change, and weekly so drift is caught before a release.
+on:
+  pull_request:
+    paths:
+      - "build/pkgs/*-apt.txt"
+      - "build/check-apt-pins.py"
+      - ".github/workflows/apt-pins.yml"
+  push:
+    branches: [main]
+    paths:
+      - "build/pkgs/*-apt.txt"
+      - "build/check-apt-pins.py"
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Apt pins exist in Debian bookworm
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check pinned versions
+        run: python3 build/check-apt-pins.py
