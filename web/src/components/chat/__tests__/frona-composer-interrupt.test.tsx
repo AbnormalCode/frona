@@ -66,7 +66,7 @@ it("routes Enter to the interrupt while the agent runs, but not Shift+Enter", as
   fireEvent.keyDown(editor, { key: "Enter", shiftKey: true });
   expect(mocks.sendMessage).not.toHaveBeenCalled();
 
-  fireEvent.keyDown(editor, { key: "Enter" });
+  fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
   await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledExactlyOnceWith("chat-1", { content: "change course" }));
 });
 
@@ -74,7 +74,7 @@ it("sends nothing for an empty draft", async () => {
   render(<Harness />);
   await startRunningTurn();
   fireEvent.click(screen.getByRole("button", { name: "Send guidance" }));
-  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", ctrlKey: true });
   expect(mocks.sendMessage).not.toHaveBeenCalled();
 });
 
