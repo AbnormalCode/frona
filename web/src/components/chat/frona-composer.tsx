@@ -33,7 +33,8 @@ function SubmitOnEnter() {
   const [editor] = useLexicalComposerContext();
   // The input's higher-priority handler lets slash/@ suggestions consume Enter first.
   useEffect(() => editor.registerCommand(KEY_ENTER_COMMAND, (event) => {
-    if (!event || event.isComposing || event.shiftKey || event.ctrlKey || event.metaKey) return false;
+    // Plain Enter inserts a newline; Ctrl/Cmd+Enter sends.
+    if (!event || event.isComposing || event.shiftKey || !(event.ctrlKey || event.metaKey)) return false;
     event.preventDefault();
     editor.getRootElement()?.closest("form")?.requestSubmit();
     return true;
@@ -237,7 +238,7 @@ export function FronaComposer({
     chatCtx.interrupt(text, backendAttachments.length ? backendAttachments : undefined);
   }, [chatCtx, composerRuntime]);
 
-  // While the agent is running, Enter would otherwise no-op (the runtime blocks
+  // While the agent is running, Ctrl/Cmd+Enter would otherwise no-op (the runtime blocks
   // send). Intercept it in the capture phase and route to interrupt instead, so
   // the user can steer without first hitting Stop.
   useEffect(() => {
@@ -245,7 +246,7 @@ export function FronaComposer({
     const el = editorBridgeRef.current;
     if (!el) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+      if (e.key !== "Enter" || e.shiftKey || e.isComposing || !(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
       e.stopPropagation();
       handleInterrupt();

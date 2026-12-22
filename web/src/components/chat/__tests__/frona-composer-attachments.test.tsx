@@ -113,7 +113,7 @@ it("restores the draft when real Lexical Enter encounters missing metadata", asy
   render(<Harness />);
   await act(() => runtime.thread.composer.addAttachment({ id: "missing-enter", name: "notes.txt", content: [] }));
   act(() => runtime.thread.composer.setText("Keep my keyboard draft"));
-  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", code: "Enter", keyCode: 13 });
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", code: "Enter", keyCode: 13, ctrlKey: true });
   expect(screen.getByRole("alert")).toHaveTextContent("notes.txt");
   await waitFor(() => expect(runtime.thread.composer.getState().text).toBe("Keep my keyboard draft"));
   expect(runtime.thread.composer.getState().attachments).toHaveLength(1);
@@ -129,7 +129,7 @@ it("does not send an in-progress upload through real Lexical Enter", async () =>
     adding = runtime.thread.composer.addAttachment(new File(["x"], "notes.txt", { type: "text/plain" }));
   });
   act(() => runtime.thread.composer.setText("Wait for my upload"));
-  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", code: "Enter", keyCode: 13 });
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", code: "Enter", keyCode: 13, ctrlKey: true });
   expect(screen.getByRole("alert")).toHaveTextContent("Wait for");
   expect(runtime.thread.composer.getState().attachments[0].status.type).toBe("running");
   await waitFor(() => expect(runtime.thread.composer.getState().text).toBe("Wait for my upload"));
@@ -137,7 +137,7 @@ it("does not send an in-progress upload through real Lexical Enter", async () =>
   const backend = { path: "uploads/eventually", filename: "notes.txt", content_type: "text/plain", size_bytes: 1, owner: "user" };
   await act(async () => { resolveUpload(backend); await adding; });
   expect(runtime.thread.composer.getState().attachments).toHaveLength(1);
-  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", code: "Enter", keyCode: 13 });
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", code: "Enter", keyCode: 13, ctrlKey: true });
   await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledWith("chat-1", { content: "Wait for my upload", attachments: [backend] }));
 });
 
@@ -146,7 +146,7 @@ it("preserves a failed upload's status when Enter is pressed, then permits reatt
   render(<Harness />);
   await act(() => runtime.thread.composer.addAttachment(new File(["x"], "failed.txt", { type: "text/plain" })));
   act(() => runtime.thread.composer.setText("Keep my file"));
-  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", code: "Enter", keyCode: 13 });
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", code: "Enter", keyCode: 13, ctrlKey: true });
   expect(runtime.thread.composer.getState().attachments[0].status).toMatchObject({ type: "incomplete", message: expect.stringContaining("Network unavailable") });
   expect(runtime.thread.composer.getState().text).toBe("Keep my file");
   expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
@@ -155,7 +155,7 @@ it("preserves a failed upload's status when Enter is pressed, then permits reatt
   const backend = { path: "uploads/keyboard-retry", filename: "failed.txt", content_type: "text/plain", size_bytes: 1, owner: "user" };
   mocks.uploadFile.mockResolvedValueOnce(backend);
   await act(() => runtime.thread.composer.addAttachment(new File(["x"], "failed.txt", { type: "text/plain" })));
-  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", code: "Enter", keyCode: 13 });
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", code: "Enter", keyCode: 13, ctrlKey: true });
   await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledWith("chat-1", { content: "Keep my file", attachments: [backend] }));
 });
 
