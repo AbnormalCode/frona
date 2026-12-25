@@ -808,6 +808,8 @@ impl TaskExecutor {
                 biased;
                 _ = self.harness.shutdown_token.cancelled() => {
                     session.shutdown(std::time::Duration::from_secs(5)).await.map_err(|e| AppError::Internal(e.to_string()))?;
+                    // The turn may have reached a human request before stopping.
+                    self.flag_pending_approval(task, chat_id, &session, &turn.id()).await?;
                     return Ok(());
                 },
                 _ = cancel.cancelled() => {
@@ -817,23 +819,8 @@ impl TaskExecutor {
                 result = turn.wait() => result.map_err(|e| AppError::Internal(e.to_string()))?,
             };
             if matches!(result, TurnResult::NeedsInput { .. }) {
-                if let Some(id) = session
-                    .history()
-                    .await
-                    .turns
-                    .iter()
-                    .find(|t| t.id == turn.id())
-                    .and_then(|t| t.assistant_message_id.clone())
-                {
-                    let calls = service
-                        .get_tool_calls_by_message(&id)
-                        .await?
-                        .into_iter()
-                        .map(Into::into)
-                        .collect::<Vec<_>>();
-                    self.waiting_for_approval(task, chat_id, Some(&task.agent_id), &calls)
-                        .await;
-                }
+                self.flag_pending_approval(task, chat_id, &session, &turn.id())
+                    .await?;
                 return Ok(());
             }
             if matches!(result, TurnResult::Cancelled) {
@@ -868,6 +855,37 @@ impl TaskExecutor {
         Err(AppError::Internal(
             "maximum task continuation turns reached without a lifecycle result".into(),
         ))
+    }
+
+    /// [`Self::waiting_for_approval`] for a turn run by a chat session.
+    async fn flag_pending_approval(
+        &self,
+        task: &Task,
+        chat_id: &str,
+        session: &frona_harness::session::Session,
+        turn_id: &str,
+    ) -> Result<(), AppError> {
+        let Some(message_id) = session
+            .history()
+            .await
+            .turns
+            .into_iter()
+            .find(|t| t.id == turn_id)
+            .and_then(|t| t.assistant_message_id)
+        else {
+            return Ok(());
+        };
+        let calls = self
+            .harness
+            .chat_service
+            .get_tool_calls_by_message(&message_id)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect::<Vec<_>>();
+        self.waiting_for_approval(task, chat_id, Some(&task.agent_id), &calls)
+            .await;
+        Ok(())
     }
 
     /// Return true when the old turn settled and its next input can use the SDK.

@@ -3949,6 +3949,7 @@ async fn sdk_history_round_trips_through_the_surreal_session_hook() {
     );
     let mut tools = frona_harness::tools::ToolRegistry::default();
     let attachment = Attachment {
+        transcript: None,
         owner: "agent".into(),
         path: "report.txt".into(),
         filename: "report.txt".into(),

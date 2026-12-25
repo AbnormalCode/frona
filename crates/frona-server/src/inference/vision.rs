@@ -336,7 +336,7 @@ mod tests {
     fn mref(provider: &str, model_id: &str) -> ModelConfig {
         ModelConfig {
             catalog_provider: provider.to_string(),
-            provider_handle: frona_harness::Handle::try_new(provider).unwrap(),
+            provider_handle: frona_harness::inference::Handle::try_new(provider).unwrap(),
             provider: ProviderModel::Custom {
                 name: provider.into(),
             },

@@ -203,6 +203,7 @@ async fn batched_credentials_with_skipped_slots_round_trip() {
 
     let mut te = base_tool_call("request_credentials");
     te.hitl = Some(Hitl {
+        request_id: None,
         prompt: "Allow two?".into(),
         url: "https://x/chats/c1".into(),
         request: HitlRequest::Credentials {
@@ -274,6 +275,7 @@ async fn a_batched_grant_stored_without_a_skipped_list_still_loads() {
 
     let mut te = base_tool_call("request_credentials");
     te.hitl = Some(Hitl {
+        request_id: None,
         prompt: "Allow two?".into(),
         url: "https://x/chats/c1".into(),
         request: HitlRequest::Credentials {
@@ -418,6 +420,7 @@ async fn skills_request_round_trips_with_approval() {
 
     let mut te = base_tool_call("add_skill");
     te.hitl = Some(Hitl {
+        request_id: None,
         prompt: "Install 2 skills for this agent?".into(),
         url: "https://x/chats/c1".into(),
         request: HitlRequest::Skills {

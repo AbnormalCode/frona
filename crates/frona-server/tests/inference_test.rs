@@ -1905,6 +1905,7 @@ async fn poll_build(approval: bool) {
             }
             Ok(
                 ToolOutput::text("compiler finished").with_attachment(frona::storage::Attachment {
+                    transcript: None,
                     owner: "agent".into(),
                     path: "build.log".into(),
                     filename: "build.log".into(),
