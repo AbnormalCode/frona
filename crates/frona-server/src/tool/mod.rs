@@ -1,6 +1,7 @@
 pub mod annotate;
 pub mod await_signal;
 pub mod browser;
+pub(crate) mod chat_executions;
 pub mod cli;
 pub mod cost_analysis;
 pub mod create_agent;
@@ -336,7 +337,7 @@ pub trait AgentTool: Send + Sync {
         tool_name: &str,
         arguments: Value,
         ctx: &InferenceContext,
-        _control: &frona_harness::ToolContext<'_>,
+        _control: &frona_harness::tools::ToolContext<'_>,
     ) -> Result<ToolOutput, AppError> {
         self.execute(tool_name, arguments, ctx).await
     }

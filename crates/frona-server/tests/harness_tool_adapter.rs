@@ -1,5 +1,8 @@
 use async_trait::async_trait;
-use frona_harness::{ExecutionStop, Tool, ToolContext, ToolError, ToolOutput};
+use frona_harness::{
+    harness::execution::ExecutionStop,
+    tools::{Tool, ToolContext, ToolError, ToolOutput},
+};
 use serde_json::{Value, json};
 
 #[tokio::test]
@@ -93,5 +96,37 @@ async fn runtime_adapter_requires_explicit_context_and_preserves_output_for_mapp
             |_: frona::tool::ToolOutput| Ok(ToolOutput::text("unused"))
         )
         .is_err()
+    );
+    use frona_harness::tools::{ManagedToolControl, ToolExecutions};
+    use std::sync::Arc;
+    let owned = AgentToolAdapter::new(
+        Arc::new(Legacy),
+        Arc::new(context),
+        "legacy_read",
+        |out: frona::tool::ToolOutput| {
+            assert!(out.is_pending_external());
+            Ok(ToolOutput::text(out.text_content()))
+        },
+    )
+    .unwrap();
+    let manager = ToolExecutions::new(1.try_into().unwrap());
+    manager
+        .start(
+            "server-call".into(),
+            "provider-id".into(),
+            Box::new(owned),
+            json!({}),
+            ManagedToolControl {
+                budget: Arc::new(frona_harness::harness::budget::DefaultBudget::default()),
+                cancellation: Default::default(),
+                report: None,
+                action: None,
+            },
+        )
+        .unwrap();
+    let result = manager.wait("server-call").await.unwrap();
+    assert_eq!(
+        result.as_ref().as_ref().unwrap(),
+        &frona_harness::tools::ToolOutcome::Finished(ToolOutput::text("legacy text"))
     );
 }

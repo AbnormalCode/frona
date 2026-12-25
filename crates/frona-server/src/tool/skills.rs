@@ -222,6 +222,7 @@ impl SkillsTool {
         }
 
         Ok(ToolOutput::text("").with_hitl(Hitl {
+            request_id: None,
             prompt: approval_prompt(&items, scope, &reason),
             url: format!("{}/chat?id={}", self.public_base_url, active_chat(ctx)?.id),
             request: HitlRequest::Skills {

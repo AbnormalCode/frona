@@ -242,6 +242,7 @@ async fn answer_from_notification(
     let was_open = super::messages::resolve_typed_and_resume(
         &state,
         &claims.tool_call_id,
+        None,
         HitlResponse::Choice(claims.choice),
     )
     .await?;

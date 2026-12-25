@@ -1,5 +1,6 @@
 pub(super) mod context;
 pub mod history;
+pub mod session_store;
 use crate::agent::config::parse_frontmatter;
 use crate::agent::context::AgentContextScope;
 use crate::agent::prompt::AgentPromptBuilder;
@@ -57,6 +58,7 @@ impl ToolResolveResult {
 
 #[derive(Clone)]
 pub struct ChatService {
+    pub(crate) executions: std::sync::Arc<crate::tool::chat_executions::ChatExecutions>,
     agent_prompt_builder: AgentPromptBuilder,
     agent_context_manager: crate::agent::context::AgentContextManager,
     chat_repo: SurrealChatRepo,
@@ -110,6 +112,7 @@ impl ChatService {
             agent_context_manager.clone(),
         );
         Self {
+            executions: Default::default(),
             agent_prompt_builder,
             agent_context_manager,
             chat_repo,
@@ -161,6 +164,16 @@ impl ChatService {
                     | TaskKind::Signal { .. }
             ),
             _ => false,
+        }
+    }
+
+    /// [`Self::notify_chat_reply`] for a reply persisted by the chat session.
+    pub(crate) async fn notify_session_reply(&self, user_id: &str, message_id: &str) {
+        let Ok(Some(reply)) = self.find_message(message_id).await else {
+            return;
+        };
+        if let Ok(Some(chat)) = self.chat_repo.find_by_id(&reply.chat_id).await {
+            self.notify_chat_reply(user_id, &chat, &reply).await;
         }
     }
 
@@ -232,7 +245,7 @@ impl ChatService {
     /// one. Best effort by design: a failed or skipped transcription leaves the
     /// attachment as it was, and the message is still saved - the agent then
     /// sees the recording as a file, exactly as it would with transcription off.
-    async fn transcribe_voice_notes(
+    pub(crate) async fn transcribe_voice_notes(
         &self,
         owner_user_id: &str,
         attachments: &mut [crate::storage::Attachment],
@@ -413,6 +426,23 @@ impl ChatService {
         let chat = self.chat_repo.create(&chat).await?;
         self.broadcast_chat_entity(&chat, crate::chat::broadcast::EntityAction::Created);
         Ok(chat)
+    }
+
+    pub(crate) async fn session_message_response(
+        &self,
+        user: &str,
+        id: &str,
+    ) -> Result<MessageResponse, AppError> {
+        let mut message: MessageResponse = self.get_message(user, id).await?.into();
+        message.tool_calls = self
+            .get_tool_calls_by_message(id)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        crate::credential::presign::presign_response_by_user_id(&self.presign, &mut message, user)
+            .await;
+        Ok(message)
     }
 
     pub async fn get_message(&self, user_id: &str, message_id: &str) -> Result<Message, AppError> {
@@ -628,7 +658,7 @@ impl ChatService {
         if let Some(patch) = req.metadata {
             crate::core::metadata::apply_metadata_patch(&mut msg.metadata, patch);
         }
-        let saved = self.message_repo.update(&msg).await?;
+        let saved = self.save_metadata(&msg).await?;
         self.broadcast_message_persisted(
             &saved,
             &chat,
@@ -658,28 +688,41 @@ impl ChatService {
 
     /// Keep provider turns and tool attachments when a caller saves a message
     /// snapshot captured before inference ran.
-    async fn preserve_execution_fields(&self, msg: &mut Message) -> Result<(), AppError> {
-        if let Some(current) = self.message_repo.find_by_id(&msg.id).await? {
-            msg.provider_turns = current.provider_turns;
-            if current.role == MessageRole::Agent
-                && current.status == Some(MessageStatus::Executing)
-            {
-                let mut attachments = current.attachments;
-                crate::storage::models::extend_unique_attachments(
-                    &mut attachments,
-                    &msg.attachments,
-                );
-                msg.attachments = attachments;
-            }
-        }
-        Ok(())
+    async fn update_execution_snapshot(&self, msg: &Message) -> Result<Message, AppError> {
+        let mut response = self
+            .message_repo
+            .db()
+            .query(
+                "UPDATE type::record('message', $id) CONTENT object::extend($snapshot, {
+                id: id,
+                provider_turns: provider_turns,
+                session_turn: session_turn,
+                session_request: session_request,
+                session_state: session_state,
+                session_successor: session_successor,
+                session_position: session_position,
+                attachments: IF $is_agent {
+                    array::fold($snapshot.attachments, attachments ?? [], |$all, $item|
+                        IF array::any($all, |$a| $a.owner = $item.owner AND $a.path = $item.path) {
+                            $all
+                        } ELSE { array::append($all, $item) })
+                } ELSE { $snapshot.attachments }
+            }) RETURN *, meta::id(id) AS id",
+            )
+            .bind(("id", msg.id.clone()))
+            .bind(("is_agent", msg.role == MessageRole::Agent))
+            .bind(("snapshot", msg.clone()))
+            .await
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        response
+            .take::<Option<Message>>(0)
+            .map_err(|e| AppError::Database(e.to_string()))?
+            .ok_or_else(|| AppError::NotFound("Message not found".into()))
     }
 
     /// Update a message and broadcast it without replacing execution records.
     pub async fn save_updated_message(&self, msg: &Message) -> Result<Message, AppError> {
-        let mut msg = msg.clone();
-        self.preserve_execution_fields(&mut msg).await?;
-        let saved = self.message_repo.update(&msg).await?;
+        let saved = self.update_execution_snapshot(msg).await?;
         if let Ok(Some(chat)) = self.chat_repo.find_by_id(&saved.chat_id).await {
             self.broadcast_message_persisted(
                 &saved,
@@ -688,6 +731,12 @@ impl ChatService {
             );
         }
         Ok(saved)
+    }
+
+    async fn save_metadata(&self, msg: &Message) -> Result<Message, AppError> {
+        self.message_repo.db().query("UPDATE type::record('message', $id) SET metadata = $metadata RETURN *, meta::id(id) AS id")
+            .bind(("id", msg.id.clone())).bind(("metadata",msg.metadata.clone())).await.map_err(|e| AppError::Database(e.to_string()))?
+            .take::<Option<Message>>(0).map_err(|e| AppError::Database(e.to_string()))?.ok_or_else(|| AppError::NotFound("Message not found".into()))
     }
 
     pub async fn patch_message_metadata(
@@ -701,7 +750,7 @@ impl ChatService {
             .await?
             .ok_or_else(|| AppError::NotFound("Message not found".into()))?;
         crate::core::metadata::apply_metadata_patch(&mut msg.metadata, patch);
-        let saved = self.message_repo.update(&msg).await?;
+        let saved = self.save_metadata(&msg).await?;
         if let Ok(Some(chat)) = self.chat_repo.find_by_id(&saved.chat_id).await {
             self.broadcast_message_persisted(
                 &saved,
@@ -934,7 +983,7 @@ impl ChatService {
         );
         let response = model_group
             .inference_preserving_history_controlled(
-                frona_harness::inference::ModelRequest {
+                frona_harness::inference::GroupRequest {
                     input_token_estimate,
                     system_prompt: &system_prompt,
                     history: rig_history,
@@ -947,13 +996,14 @@ impl ChatService {
                 controls.execution(cancellation),
             )
             .await?;
-        let mut live =
-            frona_harness::Conversation::from_execution(controls.execution(cancellation));
+        let mut live = frona_harness::conversation::Conversation::from_execution(
+            controls.execution(cancellation),
+        );
         let actions = live
             .record_response(
-                frona_harness::ModelOutput::new(
+                frona_harness::inference::ModelOutput::new(
                     response.content.clone(),
-                    frona_harness::UsageReport::LegacyNormalized(response.usage),
+                    frona_harness::inference::UsageReport::LegacyNormalized(response.usage),
                 ),
                 vec![],
             )
@@ -965,7 +1015,7 @@ impl ChatService {
                 .map_err(|error| AppError::Internal(error.to_string()))?;
             return Err(AppError::Inference(Box::new(
                 frona_harness::inference::InferenceError::Stop(
-                    frona_harness::ExecutionStop::Stopped(
+                    frona_harness::harness::execution::ExecutionStop::Stopped(
                         "unexpected tool proposal in text reply".into(),
                     ),
                 ),
@@ -1089,6 +1139,136 @@ impl ChatService {
             .collect();
 
         Ok(PaginatedMessagesResponse { messages, has_more })
+    }
+
+    /// Migration cannot infer the observing call or external effect from a legacy
+    /// transcript. Check the whole chat, including work outside a requested prefix.
+    pub(crate) async fn ensure_legacy_session_idle(&self, chat_id: &str) -> Result<(), AppError> {
+        let mut result = self.message_repo.db().query("
+            SELECT VALUE meta::id(id) FROM message WHERE chat_id=$chat AND status IN [$executing,$paused] LIMIT 1;
+            SELECT VALUE meta::id(id) FROM tool_call WHERE chat_id=$chat AND hitl.status=$pending LIMIT 1;
+            SELECT VALUE meta::id(id) FROM chat_follow_up WHERE chat_id=$chat AND delivered=false LIMIT 1;
+        ").bind(("chat",chat_id.to_owned())).bind(("executing",MessageStatus::Executing))
+            .bind(("paused",MessageStatus::Paused)).bind(("pending",ToolStatus::Pending)).await.map_err(db_err)?;
+        for (i, kind) in [
+            "unfinished message",
+            "pending approval",
+            "undelivered follow-up",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let rows: Vec<String> = result.take(i).map_err(db_err)?;
+            if let Some(id) = rows.first() {
+                return Err(AppError::Conflict(format!(
+                    "Legacy chat has {kind} {id} awaiting its original worker"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn follow_up_receipt(
+        &self,
+        id: uuid::Uuid,
+    ) -> Result<Option<crate::core::follow_ups::Receipt>, AppError> {
+        let mut rows = self
+            .message_repo
+            .db()
+            .query("SELECT chat_id, input, delivered FROM type::record('chat_follow_up',$id)")
+            .bind(("id", id.to_string()))
+            .await
+            .map_err(db_err)?;
+        let value: Option<serde_json::Value> = rows.take(0).map_err(db_err)?;
+        value
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(db_err)
+    }
+    pub(crate) async fn accept_follow_up(
+        &self,
+        chat_id: &str,
+        request: &crate::core::follow_ups::FollowUp,
+    ) -> Result<(), AppError> {
+        self.message_repo.db().query("CREATE type::record('chat_follow_up',$id) SET chat_id=$chat, input=$input, delivered=false, created_at=time::now()")
+            .bind(("id",request.request_id.to_string())).bind(("input",serde_json::json!(request))).bind(("chat",chat_id.to_owned())).await.map_err(db_err)?.check().map_err(db_err)?;
+        Ok(())
+    }
+    pub(crate) async fn pending_follow_ups(
+        &self,
+        chat_id: Option<&str>,
+    ) -> Result<Vec<crate::core::follow_ups::Receipt>, AppError> {
+        let mut result = self.message_repo.db().query("SELECT chat_id,input,delivered,created_at FROM chat_follow_up WHERE delivered=false AND ($chat IS NONE OR chat_id=$chat) ORDER BY input.delivery DESC, created_at ASC")
+            .bind(("chat",chat_id.map(str::to_owned))).await.map_err(db_err)?;
+        let values: Vec<serde_json::Value> = result.take(0).map_err(db_err)?;
+        values
+            .into_iter()
+            .map(|v| serde_json::from_value(v).map_err(db_err))
+            .collect()
+    }
+    /// Commit delivery together with its bound user message and response slot.
+    pub(crate) async fn activate_follow_up(
+        &self,
+        receipt: &crate::core::follow_ups::Receipt,
+    ) -> Result<Message, AppError> {
+        let request = &receipt.input;
+        let mut chat = self
+            .find_chat(&receipt.chat_id)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Chat not found".into()))?;
+        let mut user = Message::builder(&chat.id, MessageRole::User, request.content.clone())
+            .attachments(request.attachments.clone())
+            .build();
+        user.id = format!("follow-up-input-{}", request.request_id);
+        user.metadata.insert(
+            "follow_up_request_id".into(),
+            serde_json::json!(request.request_id),
+        );
+        let prior = chat.agent_context_state.clone();
+        let context = self
+            .bind_message_context(&mut chat, &mut user, None, None)
+            .await?;
+        let mut assistant = Message::builder(&chat.id, MessageRole::Agent, String::new())
+            .agent_id(chat.agent_id.clone())
+            .status(MessageStatus::Executing)
+            .build();
+        assistant.id = request.response_id();
+        let tx = self
+            .message_repo
+            .db()
+            .clone()
+            .begin()
+            .await
+            .map_err(db_err)?;
+        let mut claimed = tx.query("UPDATE type::record('chat_follow_up',$id) SET delivered=true WHERE delivered=false RETURN VALUE meta::id(id)").bind(("id",request.request_id.to_string())).await.map_err(db_err)?;
+        if claimed.take::<Vec<String>>(0).map_err(db_err)?.is_empty() {
+            return Err(AppError::Conflict("Follow-up already delivered".into()));
+        }
+        for row in context.iter().chain([&user, &assistant]) {
+            let _: Option<surrealdb::types::Value> = tx
+                .create(("message", row.id.clone()))
+                .content(row.clone())
+                .await
+                .map_err(db_err)?;
+        }
+        if chat.agent_context_state != prior {
+            tx.query("UPDATE type::record('chat',$id) SET agent_context_state=$state")
+                .bind(("id", chat.id.clone()))
+                .bind(("state", chat.agent_context_state.clone()))
+                .await
+                .map_err(db_err)?
+                .check()
+                .map_err(db_err)?;
+        }
+        tx.commit().await.map_err(db_err)?;
+        self.presign_and_broadcast_message(
+            user,
+            &chat.user_id,
+            chat.space_id.as_deref(),
+            crate::chat::broadcast::EntityAction::Created,
+        )
+        .await?;
+        Ok(assistant)
     }
 
     pub async fn create_stream_user_message(
@@ -1636,8 +1816,7 @@ impl ChatService {
     ) -> Result<MessageResponse, AppError> {
         msg.status = Some(MessageStatus::Completed);
         msg.error = None;
-        self.preserve_execution_fields(&mut msg).await?;
-        let updated = self.message_repo.update(&msg).await?;
+        let updated = self.update_execution_snapshot(&msg).await?;
         let chat = self.chat_repo.find_by_id(&updated.chat_id).await?;
 
         let mut response: MessageResponse = updated.clone().into();
@@ -1694,8 +1873,7 @@ impl ChatService {
     ) -> Result<MessageResponse, AppError> {
         msg.status = Some(MessageStatus::Cancelled);
         msg.error = None;
-        self.preserve_execution_fields(&mut msg).await?;
-        let updated = self.message_repo.update(&msg).await?;
+        let updated = self.update_execution_snapshot(&msg).await?;
         if let Ok(Some(chat)) = self.chat_repo.find_by_id(&updated.chat_id).await {
             self.broadcast.broadcast_entity_updated(
                 &chat.user_id,
@@ -1706,19 +1884,23 @@ impl ChatService {
                 None,
             );
             if notify {
-                self.broadcast.send(crate::chat::broadcast::BroadcastEvent {
-                    user_id: chat.user_id.clone(),
-                    chat_id: Some(chat.id.clone()),
-                    space_id: chat.space_id.clone(),
-                    kind: crate::chat::broadcast::BroadcastEventKind::Inference(
-                        crate::inference::tool_loop::InferenceEventKind::Cancelled {
-                            reason: "Cancelled".to_string(),
-                        },
-                    ),
-                });
+                self.broadcast_chat_cancelled(&chat);
             }
         }
         Ok(updated.into())
+    }
+
+    pub(crate) fn broadcast_chat_cancelled(&self, chat: &Chat) {
+        self.broadcast.send(crate::chat::broadcast::BroadcastEvent {
+            user_id: chat.user_id.clone(),
+            chat_id: Some(chat.id.clone()),
+            space_id: chat.space_id.clone(),
+            kind: crate::chat::broadcast::BroadcastEventKind::Inference(
+                crate::inference::tool_loop::InferenceEventKind::Cancelled {
+                    reason: "Cancelled".to_string(),
+                },
+            ),
+        });
     }
 
     /// Persist the failure so live and reloaded chats show the same error.
@@ -1729,8 +1911,7 @@ impl ChatService {
     ) -> Result<MessageResponse, AppError> {
         msg.status = Some(MessageStatus::Failed);
         msg.error = Some(error.clone());
-        self.preserve_execution_fields(&mut msg).await?;
-        let updated = self.message_repo.update(&msg).await?;
+        let updated = self.update_execution_snapshot(&msg).await?;
         if let Ok(Some(chat)) = self.chat_repo.find_by_id(&updated.chat_id).await {
             self.broadcast.broadcast_entity_updated(
                 &chat.user_id,
@@ -1766,8 +1947,7 @@ impl ChatService {
         if !matches!(msg.status, Some(MessageStatus::Paused)) {
             msg.status = Some(MessageStatus::Paused);
             msg.error = None;
-            self.preserve_execution_fields(&mut msg).await?;
-            msg = self.message_repo.update(&msg).await?;
+            msg = self.update_execution_snapshot(&msg).await?;
         }
         let chat = match self.chat_repo.find_by_id(&msg.chat_id).await? {
             Some(c) => c,
@@ -1877,14 +2057,12 @@ impl ChatService {
         tool_call_id: &str,
         delivery: crate::inference::hitl::HitlDelivery,
     ) -> Result<(), AppError> {
-        let mut te = self
-            .tool_call_repo
-            .find_by_id(tool_call_id)
-            .await?
-            .ok_or_else(|| AppError::NotFound("Tool call not found".into()))?;
-        if let Some(ref mut h) = te.hitl {
-            h.delivery = Some(delivery);
-            self.tool_call_repo.update(&te).await?;
+        let mut result = self.tool_call_repo.db().query(
+            "UPDATE type::record('tool_call',$id) SET hitl.delivery=$delivery WHERE hitl IS NOT NONE RETURN VALUE meta::id(id)"
+        ).bind(("id",tool_call_id.to_owned())).bind(("delivery",delivery)).await.map_err(db_err)?;
+        let rows: Vec<String> = result.take(0).map_err(db_err)?;
+        if rows.is_empty() && self.get_tool_call(tool_call_id).await?.is_none() {
+            return Err(AppError::NotFound("Tool call not found".into()));
         }
         Ok(())
     }
@@ -1904,7 +2082,7 @@ impl ChatService {
         response: Option<String>,
         hitl_response: Option<crate::inference::hitl::HitlResponse>,
     ) -> Result<ToolResolveResult, AppError> {
-        let mut te = self
+        let te = self
             .tool_call_repo
             .find_by_id(tool_call_id)
             .await?
@@ -1945,13 +2123,13 @@ impl ChatService {
 
         let response_text = response.unwrap_or_else(|| "Human resolved the request.".to_string());
 
-        if let Some(ref mut h) = te.hitl {
-            h.status = ToolStatus::Resolved;
-            h.response = hitl_response.clone();
-        }
-
-        te.result = response_text;
-        self.tool_call_repo.update(&te).await?;
+        self.persist_hitl_answer(
+            tool_call_id,
+            ToolStatus::Resolved,
+            hitl_response,
+            response_text,
+        )
+        .await?;
 
         let message = self
             .message_repo
@@ -1959,6 +2137,30 @@ impl ChatService {
             .await?
             .ok_or_else(|| AppError::NotFound("Message not found".into()))?;
         Ok(ToolResolveResult::Changed(message.into()))
+    }
+
+    /// Only update the fields owned by the approval transport. Session-backed
+    /// calls also carry journal correlation fields on this record.
+    async fn persist_hitl_answer(
+        &self,
+        id: &str,
+        status: ToolStatus,
+        response: Option<crate::inference::hitl::HitlResponse>,
+        result: String,
+    ) -> Result<(), AppError> {
+        let mut rows = self.tool_call_repo.db()
+            .query("UPDATE type::record('tool_call',$id) SET hitl.status=$status, hitl.response=$response, result=$result WHERE hitl.status=$pending OR (hitl.status=$status AND result=$result) RETURN VALUE meta::id(id)")
+            .bind(("id", id.to_owned()))
+            .bind(("status", status))
+            .bind(("response", response))
+            .bind(("result", result))
+            .bind(("pending", ToolStatus::Pending))
+            .await.map_err(db_err)?;
+        let ids: Vec<String> = rows.take(0).map_err(db_err)?;
+        if ids.is_empty() {
+            return Err(AppError::Conflict("Tool approval already changed".into()));
+        }
+        Ok(())
     }
 
     pub async fn deny_tool_call(
@@ -1976,7 +2178,7 @@ impl ChatService {
         response: Option<String>,
         hitl_response: Option<crate::inference::hitl::HitlResponse>,
     ) -> Result<ToolResolveResult, AppError> {
-        let mut te = self
+        let te = self
             .tool_call_repo
             .find_by_id(tool_call_id)
             .await?
@@ -2009,13 +2211,13 @@ impl ChatService {
 
         let response_text = response.unwrap_or_else(|| "User denied the request.".to_string());
 
-        if let Some(ref mut h) = te.hitl {
-            h.status = ToolStatus::Denied;
-            h.response = hitl_response.clone();
-        }
-
-        te.result = response_text;
-        self.tool_call_repo.update(&te).await?;
+        self.persist_hitl_answer(
+            tool_call_id,
+            ToolStatus::Denied,
+            hitl_response,
+            response_text,
+        )
+        .await?;
 
         let message = self
             .message_repo
@@ -2032,6 +2234,38 @@ impl ChatService {
         self.tool_call_repo.find_pending_by_chat_id(chat_id).await
     }
 
+    pub(crate) async fn callback_name(&self, poll: &ToolCall) -> Result<String, AppError> {
+        if poll.name == "wait"
+            && let Some(id) = crate::tool::str_arg(&poll.arguments, "id")
+            && let Some(origin) = self.get_tool_call(id).await?
+            && origin.chat_id == poll.chat_id
+            && serde_json::from_str::<serde_json::Value>(&origin.result).ok()
+                == Some(serde_json::json!({"status":"running","execution_id":id}))
+        {
+            return Ok(origin.name);
+        }
+        Ok(poll.name.clone())
+    }
+
+    /// Store the acknowledgement on the externally observed call, including a poll.
+    pub(crate) async fn finish_voice_tool(
+        &self,
+        id: &str,
+        result: &str,
+        success: bool,
+    ) -> Result<(), AppError> {
+        self.message_repo
+            .db()
+            .query("UPDATE type::record('tool_call', $id) SET result = $result, success = $success")
+            .bind(("success", success))
+            .bind(("id", id.to_owned()))
+            .bind(("result", result.to_owned()))
+            .await
+            .map_err(|e| AppError::Database(e.to_string()))?
+            .check()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
+    }
     pub async fn get_tool_call(&self, id: &str) -> Result<Option<ToolCall>, AppError> {
         self.tool_call_repo.find_by_id(id).await
     }
@@ -2206,7 +2440,7 @@ impl ChatService {
         let frona_harness::inference::ModelResponse {
             content: contents, ..
         } = model_group
-            .inference(frona_harness::inference::ModelRequest {
+            .inference(frona_harness::inference::GroupRequest {
                 input_token_estimate: None,
                 system_prompt: &parsed.template,
                 history: vec![RigMessage::user(user_content)],
@@ -2470,4 +2704,8 @@ mod tests {
             "fallback text"
         );
     }
+}
+
+fn db_err(error: impl std::fmt::Display) -> AppError {
+    AppError::Database(error.to_string())
 }

@@ -2383,6 +2383,7 @@ async fn ingest_treats_resolved_hitl_text_as_user_confirmation() {
             success: true,
             duration_ms: 2,
             hitl: Some(frona::inference::hitl::Hitl {
+                request_id: None,
                 prompt: "Is Acme the production service?".into(),
                 url: String::new(),
                 request: frona::inference::hitl::HitlRequest::Question { options: vec![] },

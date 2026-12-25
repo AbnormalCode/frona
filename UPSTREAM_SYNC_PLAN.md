@@ -1,3 +1,97 @@
+# Upstream merge — v2026.12.0 (2026-12-25)
+
+`upstream/main` (`55723c3`) is merged on `claude/sweet-mccarthy-trobwe`. The
+plan below is what it was merged against. Ported into upstream's new chat path
+(`agent/harness/managed_chat.rs`): configured run limits, shared agents and
+credential delegation, images for text-only models, voice-note transcription,
+reply and approval push notifications. The fork's own steering UI is retired in
+favour of upstream's steer/queue.
+
+Still to check:
+
+- The ported behaviours in the new chat path have no dedicated tests yet.
+- Verification: 4106 of 4109 Rust tests passed; two failures were then fixed and
+  rerun. `test_sandbox_allows_write_to_tmp` fails only because of the build
+  container's own `rm` wrapper. The Docker image was not built.
+- A provider rejecting image input is no longer retried within an ordinary chat
+  turn; set `text_only_models` for any such model.
+- Back up the database before deploying; existing transcripts are imported into
+  new session tables.
+
+---
+
+# Upstream sync plan — 2026-12-25
+
+`fronalabs/frona` `main` is at `55723c3` (v2026.12.0, 2026-12-12). Fork `main`
+(`359c6df`) is **28 commits behind, 84 ahead** (merge base `259d3efc`,
+2026-11-25). Histories are shared, so this is a real `git merge`. Nothing has
+been merged yet; this is the plan.
+
+## What upstream added
+
+| Area | Commits | Notes |
+|---|---|---|
+| SDK sessions + steer/queue follow-ups | `aa5724d`..`f509bd2` (20) | Harness API rewrite (`98d82fe`, 309 files); ordinary chats, approvals and tasks run in persisted SDK sessions |
+| Dependencies and build | `7627e35`..`ec05a46` (6) | Lockfiles, Presage, published SQLite bindings, frontend deps, Node 26.15.0, container pins |
+| Releases | `e178687`, `55723c3` | v2026.12.0, harness 0.3.0 |
+
+## Trial merge (`git merge-tree`): 21 conflicted paths
+
+- **Lockfiles (3):** take upstream's, then let cargo re-add fork dependencies.
+- **`frona-harness/src/config.rs`:** deleted upstream, modified here. Move the
+  fork's `vision_models`, `text_only_models`, `transcribe_when_vision_unknown`,
+  `max_model_calls`, `max_tool_calls`, `max_run_tokens`, `budget_limits()` and
+  tests into `inference/config.rs`.
+- **Harness (2):** `inference/config.rs`, `provider/platform.rs` (keep BytePlus
+  and the fork's extra providers).
+- **Server (12):** `agent/harness.rs`, `agent/task/executor.rs`,
+  `api/routes/messages/mod.rs`, `api/routes/voice/websocket.rs`,
+  `chat/{compactor,service,session}.rs`, `core/mod.rs`,
+  `inference/{controls,tool_loop}.rs`, `tool/request_credentials.rs`,
+  `tests/runtime_lifecycle.rs`.
+- **Web (3):** `frona-composer.tsx`, its attachments test, `chat-store.ts`.
+
+## The real risk: fork features that drop out without a conflict
+
+Upstream's new `agent/harness/managed_chat.rs` runs ordinary chats without going
+through `run_loop` / `tool_loop.rs`. It merges cleanly, so these need porting:
+
+1. **Run limits.** It uses `DefaultBudget::default()` for tasks and chats
+   (`unwrap_or_default()`), i.e. 64 calls / 256 tools / 1M tokens, not the
+   fork's 500 / 2000 / 50M. Long turns would fail again with "budget exhausted".
+2. **Image handling for text-only models** (history adaptation and the retry in
+   `tool_loop.rs`). No equivalent seen in the managed path; verify and port.
+3. **To verify in the managed path:** shared-agent owner handle and credential
+   delegation, voice-note transcription, push notifications and approval
+   buttons, usage/billing snapshot, task citations.
+
+## Order of work
+
+1. Branch from fork `main`; `git merge upstream/main` (a merge commit, **not**
+   squash or rebase, so the next sync stays this cheap).
+2. Resolve build files and lockfiles. Take upstream's versions; keep the fork's
+   `FRONA_VERSION`, ontology source and poppler-utils. Bump `node-version` in
+   `.github/workflows/ci.yml` from 24 to 26.
+3. Resolve harness conflicts, including the config move; `cargo check -p frona-harness`.
+4. Resolve server conflicts, preferring upstream's structure, then port items
+   1-3 above with a test for each.
+5. Steering: **adopt upstream's steer/queue and retire the fork's version**
+   (`1bc3a09e`: composer button, interrupt test). Re-apply the fork's
+   Enter-for-newline, Ctrl/Cmd+Enter-to-send behaviour (`50b4827f`) and the
+   voice-note controls on upstream's composer.
+6. `cargo fmt --check`, `cargo clippy --workspace --locked -- -D warnings`,
+   the nextest suite, `tsc`, `vitest`, `eslint`, then a Docker build.
+7. Before deploying, **back up the database**. Upstream adds session tables and
+   imports existing transcripts into them; test on a copy of real data, and
+   treat downgrade as restore-from-backup.
+
+To stay close afterwards: merge on each upstream release, and keep fork changes
+in separate modules with small hook points in upstream files.
+
+---
+
+# Earlier plans (history)
+
 > **Superseded by the rebuild (2026-11).** This branch (`claude/rebuild-on-upstream`)
 > is based directly on upstream `fronalabs/frona` history, so upstream can be
 > merged (`git merge upstream/main`) instead of ported by content. The audit

@@ -103,6 +103,7 @@ impl NotifyHumanTool {
                 let debugger_url = self.takeover_url(&ctx.user.id).await;
 
                 Ok(ToolOutput::text("").with_hitl(Hitl {
+                    request_id: None,
                     prompt: if debugger_url.is_empty() {
                         reason.clone()
                     } else {
@@ -130,6 +131,7 @@ impl NotifyHumanTool {
                     .unwrap_or_default();
 
                 Ok(ToolOutput::text("").with_hitl(Hitl {
+                    request_id: None,
                     prompt: question,
                     url: self.url_for_chat(&chat.id),
                     request: HitlRequest::Question { options },

@@ -667,7 +667,7 @@ mod tests {
                 catalog_provider: provider.to_string(),
                 provider_handle: crate::core::Handle::try_new(provider).unwrap().into(),
                 model_id: "test-model".to_string(),
-                provider: frona_harness::config::ProviderModel::from_name(provider),
+                provider: frona_harness::inference::config::ProviderModel::from_name(provider),
                 request_settings: Default::default(),
             };
 

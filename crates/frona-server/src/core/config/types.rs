@@ -1,4 +1,4 @@
-use frona_harness::config::{AdapterId, InferenceConfig, ModelGroupConfig};
+use frona_harness::inference::config::{AdapterId, InferenceConfig, ModelGroupConfig};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -493,7 +493,7 @@ pub struct RetryConfig {
 
 impl Default for RetryConfig {
     fn default() -> Self {
-        let policy = frona_harness::retry_config::RetryConfig::default();
+        let policy = frona_harness::inference::config::RetryConfig::default();
         Self {
             max_retries: policy.max_retries,
             initial_backoff_ms: policy.initial_backoff_ms,
@@ -503,7 +503,7 @@ impl Default for RetryConfig {
     }
 }
 
-impl From<&RetryConfig> for frona_harness::retry_config::RetryConfig {
+impl From<&RetryConfig> for frona_harness::inference::config::RetryConfig {
     fn from(stored: &RetryConfig) -> Self {
         Self {
             max_retries: stored.max_retries,
@@ -660,7 +660,7 @@ impl std::fmt::Debug for ModelProviderConfig {
 
 impl Default for ModelProviderConfig {
     fn default() -> Self {
-        frona_harness::config::ModelProviderConfig::default().into()
+        frona_harness::inference::config::ModelProviderConfig::default().into()
     }
 }
 
@@ -1256,7 +1256,7 @@ impl Default for MemoryConfig {
         }
     }
 }
-impl From<&ModelProviderConfig> for frona_harness::config::ModelProviderConfig {
+impl From<&ModelProviderConfig> for frona_harness::inference::config::ModelProviderConfig {
     fn from(value: &ModelProviderConfig) -> Self {
         Self {
             api_key: value.api_key.clone(),
@@ -1271,8 +1271,8 @@ impl From<&ModelProviderConfig> for frona_harness::config::ModelProviderConfig {
         }
     }
 }
-impl From<frona_harness::config::ModelProviderConfig> for ModelProviderConfig {
-    fn from(value: frona_harness::config::ModelProviderConfig) -> Self {
+impl From<frona_harness::inference::config::ModelProviderConfig> for ModelProviderConfig {
+    fn from(value: frona_harness::inference::config::ModelProviderConfig) -> Self {
         Self {
             credential_id: None,
             api_key: value.api_key,

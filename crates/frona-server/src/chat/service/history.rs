@@ -10,8 +10,11 @@ use crate::{
 };
 use async_trait::async_trait;
 use frona_harness::{
-    ActionPosition, ActionResolution, HistoryEvent, HistoryRecord, HistoryWriteError,
-    HistoryWritePhase, HistoryWriter,
+    conversation::ActionResolution,
+    harness::report::ActionPosition,
+    persistence::{
+        HistoryEvent, HistoryRecord, HistoryWriteError, HistoryWritePhase, HistoryWriter,
+    },
 };
 use rig_core::completion::{AssistantContent, message::ToolCall as ProviderCall};
 use serde_json::Value;
@@ -69,6 +72,7 @@ impl MessageHistoryBinding {
         MessageHistoryWriter {
             host: self,
             active_turn: None,
+            manager: Default::default(),
             text: String::new(),
         }
     }
@@ -87,6 +91,20 @@ impl MessageHistoryBinding {
             return Err(AppError::Forbidden(
                 "Tool dispatch requires this agent's executing message in its active chat".into(),
             ));
+        }
+        Ok(())
+    }
+    /// Merge on the originating message so concurrent completions retain every attachment.
+    pub(crate) async fn attach(
+        &self,
+        attachments: &[crate::storage::Attachment],
+    ) -> Result<(), AppError> {
+        for attachment in attachments {
+            self.service.message_repo.db()
+                .query("UPDATE type::record('message', $id) SET attachments = array::append(attachments, $attachment) WHERE !array::any(attachments, |$a| $a.owner = $attachment.owner AND $a.path = $attachment.path)")
+                .bind(("id", self.message_id.clone()))
+                .bind(("attachment", attachment.clone()))
+                .await.map_err(|e| AppError::Database(e.to_string()))?.check().map_err(|e| AppError::Database(e.to_string()))?;
         }
         Ok(())
     }
@@ -118,6 +136,7 @@ impl MessageHistoryBinding {
 /// Projects SDK history into the bound message and its canonical tool records.
 #[derive(Debug)]
 pub struct MessageHistoryWriter {
+    manager: std::sync::Weak<frona_harness::tools::ToolExecutions>,
     pub(crate) host: MessageHistoryBinding,
     active_turn: Option<ActiveTurn>,
     pub(crate) text: String,
@@ -131,6 +150,14 @@ struct ActiveTurn {
 }
 
 impl MessageHistoryWriter {
+    pub(crate) fn with_executions(
+        mut self,
+        manager: &std::sync::Arc<frona_harness::tools::ToolExecutions>,
+    ) -> Self {
+        self.manager = std::sync::Arc::downgrade(manager);
+        self
+    }
+
     async fn begin(&mut self, action: ActionPosition) -> Result<ToolCall, AppError> {
         let turn = self
             .active_turn
@@ -195,7 +222,7 @@ impl MessageHistoryWriter {
     async fn resolve(
         &mut self,
         action: ActionPosition,
-        output: &frona_harness::ToolOutput,
+        output: &frona_harness::tools::ToolOutput,
         success: bool,
     ) -> Result<Value, AppError> {
         let mut record = self.begin(action).await?;
@@ -212,28 +239,24 @@ impl MessageHistoryWriter {
             record.system_prompt = effects.system_prompt.clone();
         }
         self.host.service.tool_call_repo.update(&record).await?;
-        if let Some(effects) = &effects
-            && !effects.attachments.is_empty()
+        if let Some(effects) = &effects {
+            self.host.attach(&effects.attachments).await?;
+        }
+        if output
+            .metadata
+            .get("running_execution")
+            .and_then(Value::as_str)
+            == Some(record.id.as_str())
+            && let Some(manager) = self.manager.upgrade()
         {
-            let mut message = self.host.message().await?;
-            let count = message.attachments.len();
-            crate::storage::models::extend_unique_attachments(
-                &mut message.attachments,
-                &effects.attachments,
-            );
-            if message.attachments.len() != count {
-                self.host
-                    .service
-                    .message_repo
-                    .db()
-                    .query("UPDATE type::record('message', $id) SET attachments = $attachments")
-                    .bind(("id", self.host.message_id.clone()))
-                    .bind(("attachments", message.attachments))
-                    .await
-                    .map_err(|e| AppError::Database(e.to_string()))?
-                    .check()
-                    .map_err(|e| AppError::Database(e.to_string()))?;
-            }
+            self.host
+                .service
+                .executions
+                .expose(&self.host.user_id, &self.host.chat_id, &record.id, &manager)
+                .map_err(|error| AppError::Internal(error.to_string()))?;
+        }
+        if let Some(origin) = output.metadata.get("effect_origin").and_then(Value::as_str) {
+            self.host.service.executions.persisted(origin, &record.id);
         }
         if !effects.as_ref().is_some_and(ToolEffects::pending) {
             self.host.events.send(InferenceEvent {
@@ -308,7 +331,8 @@ impl MessageHistoryWriter {
                 ));
             }
             // The chat driver owns context and terminal message lifecycle.
-            HistoryEvent::User { .. }
+            HistoryEvent::HostReply(_)
+            | HistoryEvent::User { .. }
             | HistoryEvent::Compacted { .. }
             | HistoryEvent::Finished { .. }
             | HistoryEvent::Stopped { .. } => {}
@@ -325,13 +349,13 @@ impl HistoryWriter for MessageHistoryWriter {
         })
     }
 }
-fn output_text(output: &frona_harness::ToolOutput) -> String {
+pub(super) fn output_text(output: &frona_harness::tools::ToolOutput) -> String {
     output
         .content
         .iter()
         .filter_map(|c| match c {
-            frona_harness::ToolContent::Text(t) => Some(t.text.clone()),
-            frona_harness::ToolContent::Json { value } => Some(value.to_string()),
+            frona_harness::tools::ToolContent::Text(t) => Some(t.text.clone()),
+            frona_harness::tools::ToolContent::Json { value } => Some(value.to_string()),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -368,22 +392,21 @@ async fn record_provider_turn(
     turn: u32,
     assistant: &rig_core::message::AssistantMessage,
 ) -> Result<(), AppError> {
-    let mut message = service
-        .message_repo
-        .find_by_id(message_id)
-        .await?
-        .ok_or_else(|| AppError::NotFound("Message not found".into()))?;
-    let turns = &mut message.provider_turns;
-    if turns.contains_key(&turn.to_string()) {
-        return Err(AppError::Conflict("Provider turn already recorded".into()));
+    let value = serde_json::to_value(assistant)
+        .map_err(|error| AppError::Internal(format!("Cannot preserve provider turn: {error}")))?;
+    let key = turn.to_string();
+    let mut result = service.message_repo.db().query(
+        "UPDATE type::record('message', $id) SET provider_turns = object::extend(provider_turns ?? {}, $turn) WHERE provider_turns[$key] = NONE RETURN VALUE meta::id(id)"
+    ).bind(("id",message_id.to_owned())).bind(("key",key.clone())).bind(("turn",serde_json::json!({key:value}))).await.map_err(|e| AppError::Database(e.to_string()))?;
+    if result
+        .take::<Vec<String>>(0)
+        .map_err(|e| AppError::Database(e.to_string()))?
+        .is_empty()
+    {
+        return Err(AppError::Conflict(
+            "Provider turn unavailable or already recorded".into(),
+        ));
     }
-    turns.insert(
-        turn.to_string(),
-        serde_json::to_value(assistant).map_err(|error| {
-            AppError::Internal(format!("Cannot preserve provider turn: {error}"))
-        })?,
-    );
-    service.message_repo.update(&message).await?;
     Ok(())
 }
 
