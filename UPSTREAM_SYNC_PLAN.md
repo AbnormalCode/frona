@@ -1,3 +1,22 @@
+# Upstream merge — v2026.12.0 (2026-12-25)
+
+`upstream/main` (`55723c3`) is merged on `claude/sweet-mccarthy-trobwe`. The
+plan below is what it was merged against. Ported into upstream's new chat path
+(`agent/harness/managed_chat.rs`): configured run limits, shared agents and
+credential delegation, images for text-only models, voice-note transcription,
+reply and approval push notifications. The fork's own steering UI is retired in
+favour of upstream's steer/queue.
+
+Still to check:
+
+- The ported behaviours in the new chat path have no dedicated tests yet.
+- A provider rejecting image input is no longer retried within an ordinary chat
+  turn; set `text_only_models` for any such model.
+- Back up the database before deploying; existing transcripts are imported into
+  new session tables.
+
+---
+
 # Upstream sync plan — 2026-12-25
 
 `fronalabs/frona` `main` is at `55723c3` (v2026.12.0, 2026-12-12). Fork `main`

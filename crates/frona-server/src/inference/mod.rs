@@ -66,7 +66,8 @@ pub(crate) async fn inference_in_scope(
         &request.chat_service,
         &request.message_id,
         request.input_token_estimate,
-        controls.execution(&request.cancel_token),
+        controls,
+        &request.cancel_token,
     ))
     .await
 }
@@ -81,7 +82,7 @@ pub async fn text_inference(
     let frona_harness::inference::ModelResponse {
         content: contents, ..
     } = (model_group)
-        .inference(frona_harness::inference::ModelRequest {
+        .inference(frona_harness::inference::GroupRequest {
             input_token_estimate: None,
             system_prompt,
             history,

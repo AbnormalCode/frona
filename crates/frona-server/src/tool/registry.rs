@@ -18,6 +18,7 @@ pub enum ToolFilter {
     DenyList(&'static [&'static str]),
 }
 
+#[derive(Clone)]
 pub struct AgentToolRegistry {
     tools: HashMap<String, Arc<dyn AgentTool>>,
     tool_name_to_owner: HashMap<String, String>,
@@ -164,11 +165,11 @@ impl AgentToolRegistry {
         &'a self,
         context: &'a InferenceContext,
         map_output: F,
-    ) -> Result<frona_harness::ToolRegistry<'a>, AppError>
+    ) -> Result<frona_harness::tools::ToolRegistry<'a>, AppError>
     where
-        F: FnMut(ToolOutput) -> frona_harness::ToolResult + Clone + Send + 'a,
+        F: FnMut(ToolOutput) -> frona_harness::tools::ToolResult + Clone + Send + 'a,
     {
-        let mut registry = frona_harness::ToolRegistry::default();
+        let mut registry = frona_harness::tools::ToolRegistry::default();
         for definition in &self.definitions {
             let owner = self
                 .tool_name_to_owner
@@ -194,7 +195,7 @@ impl AgentToolRegistry {
         tool_name: &str,
         arguments: Value,
         ctx: &InferenceContext,
-        control: &frona_harness::ToolContext<'_>,
+        control: &frona_harness::tools::ToolContext<'_>,
     ) -> Result<ToolOutput, AppError> {
         let owner = self
             .tool_name_to_owner

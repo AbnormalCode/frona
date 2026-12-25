@@ -1190,18 +1190,19 @@ async fn handle_voice_turn(
                     "type": "sendDigits",
                     "digits": tool_call.result
                 });
-                {
-                    let mut send = ws_send.lock().await;
-                    send.send(Message::Text(dtmf_msg.to_string().into()))
-                        .await
-                        .ok();
-                }
-
-                let _ = state
-                    .chat_service
-                    .resolve_tool_call(&tool_call.id, Some("DTMF sent".to_string()))
+                let sent = ws_send
+                    .lock()
+                    .await
+                    .send(Message::Text(dtmf_msg.to_string().into()))
                     .await;
-
+                let (result, success) = match sent {
+                    Ok(()) => ("DTMF sent".to_owned(), true),
+                    Err(error) => (format!("Failed to send DTMF: {error}"), false),
+                };
+                state
+                    .chat_service
+                    .finish_voice_tool(&tool_call.id, &result, success)
+                    .await?;
                 response.content = turn_text.clone();
                 let _ = state.chat_service.complete_agent_message(response).await;
             }
@@ -1216,10 +1217,10 @@ async fn handle_voice_turn(
                     .unwrap();
                 tracing::debug!(chat_id = %chat_id, "Hangup requested by agent");
 
-                let _ = state
+                state
                     .chat_service
-                    .resolve_tool_call(&tool_call.id, Some("Call ended".to_string()))
-                    .await;
+                    .finish_voice_tool(&tool_call.id, "Call ended", true)
+                    .await?;
 
                 response.content = turn_text.clone();
                 let _ = state.chat_service.complete_agent_message(response).await;
@@ -1297,7 +1298,9 @@ async fn handle_voice_turn(
                 state.chat_service.save_updated_message(&response).await?;
                 return Err(AppError::Inference(Box::new(
                     frona_harness::inference::InferenceError::Stop(
-                        frona_harness::ExecutionStop::Stopped("server shutting down".into()),
+                        frona_harness::harness::execution::ExecutionStop::Stopped(
+                            "server shutting down".into(),
+                        ),
                     ),
                 )));
             }

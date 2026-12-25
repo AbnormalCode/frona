@@ -14,6 +14,7 @@ use frona_harness::inference::ModelGroup;
 
 use crate::chat::message::models::Reasoning;
 
+#[derive(Clone)]
 pub struct InferenceContext {
     pub user: User,
     pub agent: Agent,
@@ -162,7 +163,7 @@ pub enum InferenceResponse {
     /// Work ended without protocol completion. Partial output is displayable,
     /// but never an accepted refinement or a successful task completion.
     Incomplete {
-        reason: frona_harness::ExecutionStop,
+        reason: frona_harness::harness::execution::ExecutionStop,
         text: String,
         attachments: Vec<crate::storage::Attachment>,
         reasoning: Option<crate::chat::message::models::Reasoning>,

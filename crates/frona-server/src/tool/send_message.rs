@@ -56,7 +56,7 @@ impl SendMessageTool {
         _tool_name: &str,
         arguments: Value,
         ctx: &InferenceContext,
-        control: &frona_harness::ToolContext<'_>,
+        control: &frona_harness::tools::ToolContext<'_>,
     ) -> Result<ToolOutput, AppError> {
         self.send(arguments, ctx, Some(control)).await
     }
@@ -67,7 +67,7 @@ impl SendMessageTool {
         &self,
         arguments: Value,
         ctx: &InferenceContext,
-        control: Option<&frona_harness::ToolContext<'_>>,
+        control: Option<&frona_harness::tools::ToolContext<'_>>,
     ) -> Result<ToolOutput, AppError> {
         let content = arguments
             .get("content")
@@ -148,7 +148,7 @@ impl SendMessageTool {
         &self,
         ctx: &InferenceContext,
         message_content: &str,
-        control: Option<&frona_harness::ToolContext<'_>>,
+        control: Option<&frona_harness::tools::ToolContext<'_>>,
     ) -> Result<(Chat, bool), AppError> {
         // Detached (chatless) send: no chat to anchor to → let the model pick/create
         // a target via `llm_resolve_chat`. When a chat IS present, keep the existing
@@ -205,7 +205,7 @@ impl SendMessageTool {
         &self,
         ctx: &InferenceContext,
         message_content: &str,
-        control: Option<&frona_harness::ToolContext<'_>>,
+        control: Option<&frona_harness::tools::ToolContext<'_>>,
     ) -> Result<(Chat, bool), AppError> {
         let heartbeat_ids = self.agent_service.heartbeat_chat_ids(&ctx.user.id).await;
 
@@ -253,7 +253,7 @@ impl SendMessageTool {
         );
         let response = if let Some(control) = control {
             let observations = self.chat_service.usage_service().scoped(&usage_ctx);
-            let request = frona_harness::inference::ModelRequest {
+            let request = frona_harness::inference::GroupRequest {
                 input_token_estimate: None,
                 system_prompt: &system_prompt,
                 history: vec![RigMessage::user("Which chat should this message go to?")],

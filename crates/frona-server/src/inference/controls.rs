@@ -3,16 +3,20 @@
 
 use super::InferenceResponse;
 use crate::core::error::AppError;
-use frona_harness::{
-    Budget, BudgetLimits, DefaultBudget, ExecutionControl, FailureKind, ReportHandle, RunOutcome,
+use frona_harness::harness::{
+    budget::{Budget, BudgetLimits, DefaultBudget},
+    execution::ExecutionControl,
+    report::{FailureKind, ReportHandle, RunOutcome},
 };
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 pub struct RuntimeControls {
+    handoff: CancellationToken,
     budget: Arc<dyn Budget>,
     report: ReportHandle,
+    steer: Arc<std::sync::Mutex<CancellationToken>>,
 }
 
 /// The limits a run gets when the caller does not size one itself: interactive
@@ -29,10 +33,9 @@ pub fn set_default_limits(limits: BudgetLimits) {
 }
 
 pub fn default_limits() -> BudgetLimits {
-    DEFAULT_LIMITS
-        .get()
-        .copied()
-        .unwrap_or_else(|| frona_harness::config::InferenceConfig::default().budget_limits())
+    DEFAULT_LIMITS.get().copied().unwrap_or_else(|| {
+        frona_harness::inference::config::InferenceConfig::default().budget_limits()
+    })
 }
 
 impl Default for RuntimeControls {
@@ -48,11 +51,45 @@ impl RuntimeControls {
         Self {
             budget,
             report: ReportHandle::default(),
+            steer: Default::default(),
+            handoff: CancellationToken::new(),
         }
+    }
+    /// Wake waits in this scope without cancelling their underlying execution.
+    pub fn steering_token(&self) -> CancellationToken {
+        self.steer.lock().expect("steering signal poisoned").clone()
+    }
+    pub(crate) fn finish_tool_wait(&self, observed: &CancellationToken) {
+        let mut signal = self.steer.lock().expect("steering signal poisoned");
+        if signal.is_cancelled() && *signal == *observed {
+            *signal = CancellationToken::new();
+        }
+    }
+    pub(crate) fn continuation(&self) -> Self {
+        Self::new(self.budget.clone())
+    }
+    pub(crate) fn request_handoff(&self) {
+        self.handoff.cancel();
+        self.steering_token().cancel();
+    }
+    pub(crate) fn handoff_requested(&self) -> bool {
+        self.handoff.is_cancelled()
     }
     pub fn report(&self) -> ReportHandle {
         self.report.clone()
     }
+    pub(crate) fn managed_tools(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> frona_harness::tools::ManagedToolControl {
+        frona_harness::tools::ManagedToolControl {
+            budget: self.budget.clone(),
+            cancellation: cancellation.clone(),
+            report: Some(self.report.clone()),
+            action: None,
+        }
+    }
+
     pub fn execution<'a>(&'a self, cancellation: &'a CancellationToken) -> ExecutionControl<'a> {
         ExecutionControl::new(self.budget.as_ref())
             .with_report(&self.report)
@@ -90,7 +127,7 @@ fn incomplete(kind: FailureKind, message: impl Into<String>) -> RunOutcome {
 /// Classify failure of a required canonical write, never ordinary tool I/O or reads.
 pub(crate) fn required_write_error(error: AppError) -> AppError {
     AppError::Inference(Box::new(frona_harness::inference::InferenceError::Stop(
-        frona_harness::ExecutionStop::Storage(Box::new(error)),
+        frona_harness::harness::execution::ExecutionStop::Storage(Box::new(error)),
     )))
 }
 

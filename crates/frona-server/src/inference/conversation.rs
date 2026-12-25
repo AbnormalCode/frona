@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use base64::Engine;
 use rig_core::completion::message::{
-    AssistantMessage, CallId, DocumentSourceKind, ImageMediaType, MimeType, ToolResult,
-    ToolResultContent, UserContent,
+    AssistantMessage, DocumentSourceKind, ImageMediaType, MimeType, ToolResult, ToolResultContent,
+    UserContent,
 };
 use rig_core::completion::{AssistantContent, Message as RigMessage};
 
@@ -14,7 +14,7 @@ use crate::chat::message::models::{Message, MessageEvent, MessageRole, MessageSt
 use crate::inference::tool_call::ToolCall;
 use crate::storage::{Attachment, StorageService, VirtualPath, is_image_content_type};
 
-use frona_harness::inference::{ModelConfig, compaction::summary_message};
+use frona_harness::{conversation::compaction::summary_message, inference::ModelConfig};
 
 pub struct ConversationContext {
     pub agent_id: String,
@@ -78,7 +78,7 @@ impl ModelConversationHistory {
         context: Option<&str>,
     ) -> Result<(), crate::core::error::AppError> {
         let prefix_end = self.row_range(rows - 1).end;
-        self.history = frona_harness::HistoryView::compact_persisted_prefix(
+        self.history = frona_harness::conversation::HistoryView::compact_persisted_prefix(
             &self.history,
             prefix_end,
             summary_message(summary, context),
@@ -557,7 +557,7 @@ pub fn validate_provider_turns(
             })?;
         }
         if let Some(raw) = message.reasoning.as_ref().and_then(|r| r.raw.as_ref()) {
-            frona_harness::inference::history_compat::reasoning_blocks(raw.clone()).map_err(
+            frona_harness::persistence::compatibility::reasoning_blocks(raw.clone()).map_err(
                 |error| {
                     crate::core::error::AppError::Validation(format!(
                         "Invalid reasoning on message {}: {error}",
@@ -578,7 +578,7 @@ pub fn validate_provider_turns(
             )));
         }
         if let Some(raw) = call.turn_reasoning.as_ref().and_then(|r| r.raw.as_ref()) {
-            frona_harness::inference::history_compat::reasoning_blocks(raw.clone()).map_err(
+            frona_harness::persistence::compatibility::reasoning_blocks(raw.clone()).map_err(
                 |error| {
                     crate::core::error::AppError::Validation(format!(
                         "Invalid reasoning on tool call {}: {error}",
@@ -610,7 +610,7 @@ fn reasoning_for_replay(r: &crate::chat::message::models::Reasoning) -> Vec<Assi
     let value = r.raw.clone().unwrap_or_else(|| serde_json::json!({
         "id":r.id, "content":[{"type":"text", "content":{"text":r.content, "signature":r.signature}}]
     }));
-    frona_harness::inference::history_compat::reasoning_blocks(value)
+    frona_harness::persistence::compatibility::reasoning_blocks(value)
         .expect("stored reasoning validated before conversation projection")
 }
 
@@ -619,7 +619,7 @@ fn attach_legacy_origins(history: &mut ModelConversationHistory, model: &ModelCo
         if let RigMessage::Assistant(assistant) = message
             && assistant.origin.is_none()
         {
-            frona_harness::inference::history_compat::contextualize_legacy(assistant, model);
+            frona_harness::persistence::compatibility::contextualize_legacy(assistant, model);
         }
     }
 }
@@ -664,7 +664,7 @@ fn convert_agent_with_tool_calls(
             assistant_items.push(AssistantContent::text(text));
         }
         for te in tes {
-            let call = frona_harness::inference::history_compat::legacy_call(serde_json::json!({
+            let call = frona_harness::persistence::compatibility::legacy_call(serde_json::json!({
                 "id":te.provider_call_id,
                 "provider":if te.provider_call_id.is_empty() { None } else { Some(serde_json::json!({"call_id":te.provider_call_id, "item_id":te.provider_item_id})) },
                 "function":{"name":te.name,"arguments":te.arguments}, "signature":te.signature,
@@ -677,38 +677,42 @@ fn convert_agent_with_tool_calls(
         // A stopped loop may have recorded a proposal it never started. Only
         // calls with persisted executions belong to this completed history view.
         let mut remaining = tes.clone();
+        let mut ordered = Vec::with_capacity(tes.len());
+        let prefix = format!("{}-{turn}-", msg.id);
+        let canonical = msg.provider_turns.contains_key(&turn.to_string());
+        let mut slot = 0;
         assistant.content.retain(|item| {
             let AssistantContent::ToolCall(call) = item else {
                 return true;
             };
-            if let Some(index) = remaining.iter().position(|te| {
-                te.provider_call_id == call.id.wire() && te.name == call.function.name.as_str()
-            }) {
-                remaining.remove(index);
-                true
-            } else {
-                false
-            }
+            let ordinal = slot;
+            slot += 1;
+            let Some(index) = remaining.iter().position(|row| {
+                let stored_slot = row
+                    .id
+                    .strip_prefix(&prefix)
+                    .and_then(|s| s.parse::<usize>().ok());
+                (!canonical || stored_slot.is_none_or(|s| s == ordinal))
+                    && row.provider_call_id == call.id.wire()
+                    && row.name == call.function.name.as_str()
+            }) else {
+                return false;
+            };
+            ordered.push((call.id.clone(), remaining.remove(index)));
+            true
         });
         crate::tool::runtime_dispatch::project_assistant(&mut assistant);
-        let calls: Vec<_> = assistant.tool_calls().cloned().collect();
         if !assistant.content.is_empty() {
             result.push(RigMessage::Assistant(assistant));
         }
 
-        let tool_results: Vec<UserContent> = tes
+        // Admission and persistence can complete in a different order from the proposal.
+        // Emit each outcome in its original provider slot, including yielded handles.
+        let tool_results = ordered
             .iter()
-            .map(|te| {
-                let id = calls
-                    .iter()
-                    .find(|call| {
-                        call.id.wire() == te.provider_call_id
-                            && call.function.name.as_str() == te.name
-                    })
-                    .map(|call| call.id.clone())
-                    .unwrap_or_else(|| CallId::from_wire(&te.provider_call_id));
+            .map(|(id, te)| {
                 UserContent::ToolResult(ToolResult {
-                    call: id,
+                    call: id.clone(),
                     name: te
                         .name
                         .clone()
@@ -718,13 +722,13 @@ fn convert_agent_with_tool_calls(
                     is_error: !te.success,
                 })
             })
-            .collect();
+            .collect::<Vec<_>>();
         if !tool_results.is_empty() {
             result.push(RigMessage::User {
                 content: tool_results,
             });
         }
-        for te in tes.iter() {
+        for (_, te) in &ordered {
             if let Some(instructions) = &te.system_prompt {
                 result.push(RigMessage::user(instructions));
             }

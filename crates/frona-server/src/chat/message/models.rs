@@ -374,6 +374,7 @@ pub enum ToolResolutionAction {
 
 #[derive(Debug, Deserialize)]
 pub struct ToolResolution {
+    pub request_id: Option<String>,
     pub tool_call_id: String,
     pub response: Option<String>,
     #[serde(default)]

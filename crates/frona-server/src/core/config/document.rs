@@ -1,5 +1,5 @@
 use super::*;
-use frona_harness::config::ModelGroupConfig;
+use frona_harness::inference::config::ModelGroupConfig;
 
 impl Config {
     /// Billing kind per configured provider name, for the cost-reporting path.

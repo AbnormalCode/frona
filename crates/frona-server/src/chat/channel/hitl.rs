@@ -84,7 +84,7 @@ impl HitlDeliveryService {
     ) -> Result<ResolveOutcome, crate::core::error::AppError> {
         let outcome = self
             .harness
-            .resolve_and_resume(tool_call_id, response)
+            .resolve_chat_approval(tool_call_id, None, response)
             .await?;
         if let ResolveOutcome::Resolved {
             should_resume: true,
@@ -386,6 +386,7 @@ mod tests {
     #[test]
     fn render_default_text_contains_prompt_and_url() {
         let h = Hitl {
+            request_id: None,
             prompt: "Deploy notes?".into(),
             url: "https://app.example/chats/abc".into(),
             request: HitlRequest::App {

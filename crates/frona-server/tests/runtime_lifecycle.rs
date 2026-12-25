@@ -3,10 +3,10 @@ use frona::agent::models::CreateAgentRequest;
 use frona::chat::message::models::MessageStatus;
 use frona::chat::message::models::SendMessageRequest;
 use frona::inference::hitl::HitlResponse;
-use frona_harness::config::ProviderModel;
 use frona_harness::inference::InferenceError;
 use frona_harness::inference::ModelConfig;
 use frona_harness::inference::ModelGroup;
+use frona_harness::inference::config::ProviderModel;
 use frona_harness::inference::provider::ModelProvider;
 use frona_harness::inference::provider::ModelRequestSettings;
 use rig_core::completion::{
@@ -22,12 +22,21 @@ use surrealdb::{Surreal, engine::local::Db};
 
 #[derive(Clone)]
 struct Script {
+    first_request: Arc<
+        Mutex<
+            Option<(
+                tokio::sync::oneshot::Sender<()>,
+                std::sync::mpsc::Receiver<()>,
+            )>,
+        >,
+    >,
     turns: Arc<Mutex<VecDeque<Vec<AssistantContent>>>>,
     history: Arc<Mutex<Vec<Vec<Message>>>>,
 }
 impl Script {
     fn new(turns: Vec<Vec<AssistantContent>>) -> Arc<Self> {
         Arc::new(Self {
+            first_request: Default::default(),
             turns: Arc::new(Mutex::new(turns.into())),
             history: Arc::new(Mutex::new(Vec::new())),
         })
@@ -43,6 +52,13 @@ impl ModelProvider for Script {
         Ok(frona_harness::inference::provider::ResolvedModel::new(
             helpers::rig::model(model.model_id.clone(), move |request, mode| {
                 let content = if matches!(mode, rig_core::wire::Mode::Streaming) {
+                    let gate = script.first_request.lock().unwrap().take();
+                    if let Some((entered, release)) = gate {
+                        entered.send(()).unwrap();
+                        release
+                            .recv_timeout(std::time::Duration::from_secs(15))
+                            .expect("release provider");
+                    }
                     script.history.lock().unwrap().push(
                         request
                             .chat_history
@@ -70,9 +86,9 @@ impl ModelProvider for Script {
                         "Earlier work: created note.txt and asked the user.",
                     )]
                 };
-                helpers::rig::reply(frona_harness::ModelOutput::new(
+                helpers::rig::reply(frona_harness::inference::ModelOutput::new(
                     content,
-                    frona_harness::UsageReport::Reported(Usage::default()),
+                    frona_harness::inference::UsageReport::Reported(Usage::default()),
                 ))
             }),
         ))
@@ -83,7 +99,7 @@ fn group(provider: Arc<Script>) -> ModelGroup {
         name: "primary".into(),
         main: ModelConfig {
             catalog_provider: String::new(),
-            provider_handle: frona_harness::Handle::try_new("fixture").unwrap(),
+            provider_handle: frona_harness::inference::Handle::try_new("fixture").unwrap(),
             model_id: "fixture".into(),
             provider: ProviderModel::Generic,
             request_settings: ModelRequestSettings::default(),
@@ -92,7 +108,7 @@ fn group(provider: Arc<Script>) -> ModelGroup {
         max_tokens: Some(1024),
         temperature: None,
         context_window: 128_000,
-        retry: frona_harness::config::RetryConfig {
+        retry: frona_harness::inference::config::RetryConfig {
             max_retries: 0,
             ..Default::default()
         },
@@ -443,17 +459,26 @@ async fn delegated_task_persists_completion_and_parent_result() {
         .await
         .unwrap();
     db.use_ns("frona").use_db("frona").await.unwrap();
-    let script = Script::new(vec![call(
-        "complete_task",
-        serde_json::json!({"result":"Delegated result"}),
-    )]);
+    let script = Script::new(vec![
+        vec![AssistantContent::text("I will check the result.")],
+        call(
+            "complete_task",
+            serde_json::json!({"result":"Delegated result"}),
+        ),
+        vec![AssistantContent::text("The task is done.")],
+    ]);
     let runtime = fixture(db, dir.path(), group(script), vec![]).await;
     let user = create_user(&runtime, frona::handle!("alice"), "Alice")
         .await
         .unwrap();
+    let mut delegate_request = agent();
+    delegate_request.handle = Some("delegate".into());
+    let delegate = create_agent(&runtime, &user.id, delegate_request)
+        .await
+        .unwrap();
     let agent = create_agent(&runtime, &user.id, agent()).await.unwrap();
     let chat = create_chat(&runtime, &user.id, &agent.id).await.unwrap();
-    let task=runtime.state.task_service.create(&user.id,serde_json::from_value(serde_json::json!({"agent_id":agent.id,"title":"Delegated task","description":"Produce the result","source_agent_id":agent.id,"source_chat_id":chat.id,"resume_parent":false,"result_description":"The completed result"})).unwrap()).await.unwrap();
+    let task=runtime.state.task_service.create(&user.id,serde_json::from_value(serde_json::json!({"agent_id":delegate.id,"title":"Delegated task","description":"Produce the result","source_agent_id":agent.id,"source_chat_id":chat.id,"resume_parent":false,"result_description":"The completed result"})).unwrap()).await.unwrap();
     run_task(&runtime, &user.id, &task.id).await.unwrap();
     idle(&runtime).await;
     let task = runtime
@@ -469,6 +494,32 @@ async fn delegated_task_persists_completion_and_parent_result() {
         "{task:?}"
     );
     assert_eq!(task.result_summary.as_deref(), Some("Delegated result"));
+    let task_rows = runtime
+        .state
+        .chat_service
+        .get_stored_messages(task.chat_id.as_deref().unwrap())
+        .await
+        .unwrap();
+    let instruction = task_rows
+        .iter()
+        .filter(|row| row.content == "Produce the result")
+        .collect::<Vec<_>>();
+    assert_eq!(instruction.len(), 1);
+    assert_eq!(
+        instruction[0].role,
+        frona::chat::message::models::MessageRole::Agent
+    );
+    assert_eq!(instruction[0].agent_id.as_ref(), Some(&agent.id));
+    assert!(
+        task_rows
+            .iter()
+            .any(|row| row.content == "The task is done.")
+    );
+    assert!(
+        task_rows
+            .iter()
+            .all(|row| row.role != frona::chat::message::models::MessageRole::User)
+    );
     use frona::chat::message::repository::MessageRepository;
     let messages = frona::db::repo::messages::SurrealMessageRepo::new(runtime.state.db.clone())
         .find_by_chat_id(&chat.id)
@@ -553,6 +604,7 @@ impl frona::tool::AgentTool for Checkpoint {
         use frona::inference::hitl::HitlRequest;
         use frona::inference::tool_call::ToolStatus;
         Ok(frona::tool::ToolOutput::text("").with_hitl(Hitl {
+            request_id: None,
             prompt: "Review?".into(),
             url: String::new(),
             request: HitlRequest::Question { options: vec![] },
@@ -881,6 +933,7 @@ async fn task_shutdown_retains_partial_work_and_recovery_requires_a_valid_lifecy
     let resumed = Script::new(vec![
         call("complete_task", serde_json::json!({"result":"invalid"})),
         call("complete_task", serde_json::json!({"result":7})),
+        vec![AssistantContent::text("Reported the result.")],
     ]);
     let runtime = fixture(
         db,
@@ -902,7 +955,7 @@ async fn task_shutdown_retains_partial_work_and_recovery_requires_a_valid_lifecy
     assert_eq!(saved.result_summary.as_deref(), Some("7"));
     {
         let histories = resumed.history.lock().unwrap();
-        assert_eq!(histories.len(), 2);
+        assert_eq!(histories.len(), 3);
         assert!(
             serde_json::to_string(&histories[0])
                 .unwrap()
@@ -1113,7 +1166,11 @@ async fn pending_results_survive_shutdown_and_recovery_until_explicit_readiness(
         } else {
             vec![AssistantContent::text("after answer")]
         };
-        let script = Script::new(vec![next]);
+        let mut responses = vec![next];
+        if task_mode {
+            responses.push(vec![AssistantContent::text("Completed the task.")]);
+        }
+        let script = Script::new(responses);
         let runtime = fixture(
             db,
             dir.path(),
@@ -1198,7 +1255,15 @@ async fn pending_results_survive_shutdown_and_recovery_until_explicit_readiness(
             .unwrap();
         }
         idle(&runtime).await;
-        assert_eq!(script.history.lock().unwrap().len(), 1);
+        let task_state = match &task_id {
+            Some(id) => runtime.state.task_service.find_by_id(id).await.unwrap(),
+            None => None,
+        };
+        assert_eq!(
+            script.history.lock().unwrap().len(),
+            if task_mode { 2 } else { 1 },
+            "unexpected provider calls after {mode} readiness, task state {task_state:?}"
+        );
         if let Some(task_id) = &task_id {
             assert_eq!(
                 runtime

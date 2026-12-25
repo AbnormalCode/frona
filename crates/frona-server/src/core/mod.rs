@@ -68,3 +68,5 @@ mod version_tests {
         unsafe { std::env::remove_var("FRONA_VERSION") };
     }
 }
+
+pub mod follow_ups;

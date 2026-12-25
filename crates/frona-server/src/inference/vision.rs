@@ -14,8 +14,8 @@ use std::sync::{LazyLock, RwLock};
 use rig_core::completion::Message as RigMessage;
 use rig_core::completion::message::UserContent;
 
-use frona_harness::config::InferenceConfig;
 use frona_harness::inference::ModelGroup;
+use frona_harness::inference::config::InferenceConfig;
 use frona_harness::inference::provider::ModelConfig;
 
 use super::provider::service::ModelProviderService;
@@ -331,7 +331,7 @@ pub async fn transcribe_images_in_history(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use frona_harness::config::ProviderModel;
+    use frona_harness::inference::config::ProviderModel;
 
     fn mref(provider: &str, model_id: &str) -> ModelConfig {
         ModelConfig {

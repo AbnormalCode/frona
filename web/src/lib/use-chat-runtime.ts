@@ -6,7 +6,7 @@ import type { CompleteAttachment, AppendMessage, AttachmentAdapter, PendingAttac
 import type { ExternalStoreAdapter } from "@assistant-ui/react";
 import { ChatStore, type RetryInfo } from "./chat-store";
 import { sseBus } from "./sse-event-bus";
-import { sendMessage as apiSendMessage, cancelGeneration, api, uploadFile } from "./api-client";
+import { sendMessage as apiSendMessage, ApiError, cancelGeneration, api, uploadFile } from "./api-client";
 import { computeTimeMarkers, useTimezone } from "./format-time";
 import type { MessageResponse, ChatResponse, Attachment } from "./types";
 import { renderMessageBody, getCitations } from "./task-result-render";
@@ -418,6 +418,7 @@ export function useChatRuntime({ chatId, agentId, onChatCreated }: ChatRuntimeOp
     });
   }, [store]);
 
+  const retrySend = useRef<{ key: string; id: ReturnType<typeof crypto.randomUUID> } | null>(null);
   const onNew = useCallback(async (message: AppendMessage) => {
     const text = message.content
       .filter((p): p is { type: "text"; text: string } => p.type === "text")
@@ -469,7 +470,16 @@ export function useChatRuntime({ chatId, agentId, onChatCreated }: ChatRuntimeOp
       const body = attachments.length
         ? { content: text, attachments }
         : { content: text };
-      await apiSendMessage(sendChatId, body);
+      const key = JSON.stringify([sendChatId, body]);
+      const attempt = retrySend.current?.key === key ? retrySend.current : { key, id: crypto.randomUUID() };
+      retrySend.current = attempt;
+      try {
+        await apiSendMessage(sendChatId, body, attempt.id);
+        if (retrySend.current === attempt) retrySend.current = null;
+      } catch (cause) {
+        if (cause instanceof ApiError && cause.kind === "http" && retrySend.current === attempt) retrySend.current = null;
+        throw cause;
+      }
     } catch (error) {
       store.failMessage(messageProcessingError(error));
     }
@@ -481,27 +491,6 @@ export function useChatRuntime({ chatId, agentId, onChatCreated }: ChatRuntimeOp
       await cancelGeneration(id).catch(() => {});
     }
   }, []);
-
-  // Send a steering message *while the agent is running*. The backend registers
-  // a fresh cancellation token per turn, which cancels the in-flight turn and
-  // starts a new one that includes this message - so the agent keeps its full
-  // history but gets redirected. Used to nudge a run that has gone off on a
-  // tangent without losing the conversation.
-  const interrupt = useCallback(
-    (text: string, attachments: Attachment[] = []) => {
-      const id = currentChatIdRef.current;
-      const trimmed = text.trim();
-      if (!id || !trimmed) return;
-      store.addUserMessage(trimmed, attachments.length ? attachments : undefined);
-      const body = attachments.length
-        ? { content: trimmed, attachments }
-        : { content: trimmed };
-      apiSendMessage(id, body).catch((error) => {
-        store.failMessage(messageProcessingError(error));
-      });
-    },
-    [store],
-  );
 
   const timeZone = useTimezone();
 
@@ -565,7 +554,6 @@ export function useChatRuntime({ chatId, agentId, onChatCreated }: ChatRuntimeOp
     runtime,
     loaded: storeSnapshot.loaded,
     sendMessage,
-    interrupt,
     retryInfo: storeSnapshot.retryInfo,
     pendingTools: storeSnapshot.pendingTools,
     hasMore: storeSnapshot.hasMore,
