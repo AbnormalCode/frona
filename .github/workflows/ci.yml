@@ -63,7 +63,7 @@ jobs:
         # ubuntu runner already provides build-essential, pkg-config and libssl.
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libclang-dev protobuf-compiler
+          sudo apt-get install -y --no-install-recommends libclang-dev protobuf-compiler libprotobuf-dev
 
       # Native toolchain (not a rust: container) to avoid the GitHub Actions
       # "failed to join paths from $LD_LIBRARY_PATH" breakage that the rust
@@ -140,11 +140,11 @@ jobs:
 
       # Clippy type-checks the whole workspace, so it needs the same native
       # deps the backend job installs (libclang for bindgen-based -sys crates,
-      # protoc for presage's build scripts).
+      # protoc and the well-known .proto files for presage's build scripts).
       - name: Install native build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libclang-dev protobuf-compiler
+          sudo apt-get install -y --no-install-recommends libclang-dev protobuf-compiler libprotobuf-dev
 
       - name: Install Rust 1.99.1
         uses: actions-rust-lang/setup-rust-toolchain@v1
