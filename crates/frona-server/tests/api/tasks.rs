@@ -418,7 +418,28 @@ async fn cancel_pending_task() {
     )
     .await;
     let agent = create_agent(&state, &token, "CT").await;
-    let task = create_task(&state, &token, agent["id"].as_str().unwrap(), "Cancel Me").await;
+    // Scheduled, so it is still pending when cancelled. An immediate task races
+    // the cancel: this state has no model, so running it fails at once.
+    let resp = build_app(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/tasks")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "agent_id": agent["id"],
+                        "title": "Cancel Me",
+                        "run_at": chrono::Utc::now() + chrono::Duration::hours(1),
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let task = body_json(resp).await;
     let id = task["id"].as_str().unwrap();
 
     let app = build_app(state);

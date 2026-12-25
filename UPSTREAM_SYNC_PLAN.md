@@ -10,6 +10,9 @@ favour of upstream's steer/queue.
 Still to check:
 
 - The ported behaviours in the new chat path have no dedicated tests yet.
+- Verification: 4106 of 4109 Rust tests passed; two failures were then fixed and
+  rerun. `test_sandbox_allows_write_to_tmp` fails only because of the build
+  container's own `rm` wrapper. The Docker image was not built.
 - A provider rejecting image input is no longer retried within an ordinary chat
   turn; set `text_only_models` for any such model.
 - Back up the database before deploying; existing transcripts are imported into
