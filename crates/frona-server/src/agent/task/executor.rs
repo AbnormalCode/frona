@@ -809,7 +809,7 @@ impl TaskExecutor {
                 _ = self.harness.shutdown_token.cancelled() => {
                     session.shutdown(std::time::Duration::from_secs(5)).await.map_err(|e| AppError::Internal(e.to_string()))?;
                     // The turn may have reached a human request before stopping.
-                    self.flag_pending_approval(task, chat_id, &session, &turn.id()).await?;
+                    self.flag_pending_approval(task, chat_id, &session, turn.id()).await?;
                     return Ok(());
                 },
                 _ = cancel.cancelled() => {
@@ -819,7 +819,7 @@ impl TaskExecutor {
                 result = turn.wait() => result.map_err(|e| AppError::Internal(e.to_string()))?,
             };
             if matches!(result, TurnResult::NeedsInput { .. }) {
-                self.flag_pending_approval(task, chat_id, &session, &turn.id())
+                self.flag_pending_approval(task, chat_id, &session, turn.id())
                     .await?;
                 return Ok(());
             }
