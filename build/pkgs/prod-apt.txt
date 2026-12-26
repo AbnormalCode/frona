@@ -1,4 +1,6 @@
 ca-certificates=20250419~deb12u2
+# Required by the Node binary copied from node-runtime (MCP servers run via npx).
+libatomic1=12.2.0-14+deb12u1
 libgfortran5=12.2.0-14+deb12u1
 libopenblas0=0.3.21+ds-4
 
