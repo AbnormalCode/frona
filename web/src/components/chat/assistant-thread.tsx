@@ -145,7 +145,7 @@ export function AssistantThread({ chatId }: { chatId?: string }) {
           </div>
         </ThreadPrimitive.If>
       </ThreadPrimitive.Viewport>
-      <ThreadPrimitive.ViewportFooter className="sticky bottom-0">
+      <ThreadPrimitive.ViewportFooter className="sticky bottom-0 flex min-h-0 flex-col">
         <ThreadPrimitive.ScrollToBottom asChild>
           <button className={`absolute left-1/2 -translate-x-1/2 z-20 rounded-full border border-border bg-surface px-3 py-1 text-xs text-text-secondary shadow-sm hover:bg-surface-secondary transition disabled:hidden ${
             hasCollapsedAccessory ? "-top-16" : "-top-10"
@@ -160,14 +160,14 @@ export function AssistantThread({ chatId }: { chatId?: string }) {
             </div>
           </div>
         ) : (
-          <div className="relative mx-auto w-full max-w-3xl px-3 md:px-6 pb-4">
+          <div className="relative mx-auto flex min-h-0 w-full max-w-3xl flex-col px-3 md:px-6 pb-4">
             <div className="relative z-0 flex items-end justify-center gap-1 px-3 md:px-6">
               <CollapsedToolTab wizard={safeWizard} onExpand={expandQuestion} />
               {!activityOpen && (
                 <ChatActivityTab executions={chatExecutions} onExpand={expandActivity} />
               )}
             </div>
-            <div className={`relative z-10 rounded-2xl transition-colors ${
+            <div className={`relative z-10 flex min-h-0 flex-col rounded-2xl transition-colors ${
               hasComposerAccessory
                 ? "border border-border bg-surface-secondary focus-within:border-accent"
                 : "has-[.tool-drawer]:border has-[.tool-drawer]:border-border has-[.tool-drawer]:bg-surface-secondary has-[.tool-drawer]:focus-within:border-accent focus-within:border-accent"

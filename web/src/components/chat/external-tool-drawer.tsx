@@ -164,7 +164,7 @@ export function ExternalToolDrawer({ wizard }: { wizard: ToolWizardState }) {
   if (collapsed) return null;
 
   return (
-    <div className="tool-drawer group/drawer relative px-4 pt-3 pb-2">
+    <div className="tool-drawer group/drawer relative flex min-h-0 flex-col px-4 pt-3 pb-2">
       {/* Invisible hover zone extending above so the pill is reachable */}
       <div className="absolute inset-x-0 -top-4 h-5" />
       {/* Collapse pill — centered at the top, visible on hover */}
@@ -176,7 +176,7 @@ export function ExternalToolDrawer({ wizard }: { wizard: ToolWizardState }) {
         <ChevronDownIcon className="h-3 w-3" />
       </button>
 
-      <div className="space-y-2">
+      <div className="flex min-h-0 flex-col gap-2">
         {/* Header with navigation */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -221,13 +221,15 @@ export function ExternalToolDrawer({ wizard }: { wizard: ToolWizardState }) {
           </div>
         </div>
 
-        {/* Tool content */}
-        <ToolContentDispatch
-          te={currentTool}
-          chatId={chatId ?? ""}
-          onResolve={handleAnswer}
-          selectedAnswer={currentAnswer?.displayText}
-        />
+        {/* Tool content — scrolls when the request is taller than the screen */}
+        <div className="min-h-0 overflow-y-auto overscroll-contain">
+          <ToolContentDispatch
+            te={currentTool}
+            chatId={chatId ?? ""}
+            onResolve={handleAnswer}
+            selectedAnswer={currentAnswer?.displayText}
+          />
+        </div>
 
       </div>
     </div>
