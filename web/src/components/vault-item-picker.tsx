@@ -75,7 +75,8 @@ export function VaultItemPicker({ connections, selection, onSelect, onSelectionR
         <input
           type="search"
           aria-label="Search all vaults"
-          autoFocus
+          // On touch devices autofocus opens the on-screen keyboard over the request.
+          autoFocus={!window.matchMedia?.("(pointer: coarse)").matches}
           value={searchQuery}
           onChange={(e) => {
             setSearchQuery(e.target.value);
