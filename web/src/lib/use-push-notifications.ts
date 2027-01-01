@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { useAuth } from "./auth";
+import { rememberPush, forgetPush, urlBase64ToUint8Array } from "./device-push";
 import { api } from "./api-client";
 
 type PermissionState = "default" | "granted" | "denied" | "unsupported";
@@ -39,6 +41,7 @@ function needsHomeScreenInstall(): boolean {
 }
 
 export function usePushNotifications() {
+  const { user } = useAuth();
   const [permission, setPermission] = useState<PermissionState>("default");
   const [subscribed, setSubscribed] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -68,27 +71,7 @@ export function usePushNotifications() {
 
     navigator.serviceWorker.ready
       .then((reg) => reg.pushManager.getSubscription())
-      .then(async (sub) => {
-        if (!sub) return;
-        setSubscribed(true);
-        // Re-register the subscription we still hold locally.
-        //
-        // The browser rotates push subscriptions, and the server prunes an
-        // endpoint as soon as a send comes back "gone". The service worker's
-        // `pushsubscriptionchange` handler can't re-register on its own — it
-        // has no access to the page's in-memory access token — so without this
-        // the server can end up with no subscription while the UI still shows
-        // notifications as enabled, and nothing ever arrives again.
-        //
-        // `subscribe` dedupes by endpoint, so re-sending an unchanged
-        // subscription is a no-op.
-        try {
-          await api.post("/api/push/subscribe", sub.toJSON());
-        } catch (err) {
-          // Not fatal — most likely not signed in yet. The next load retries.
-          console.warn("[push] Could not re-sync subscription:", err);
-        }
-      })
+      .then((sub) => setSubscribed(!!sub))
       .catch(() => {});
   }, []);
 
@@ -126,7 +109,8 @@ export function usePushNotifications() {
       }
 
       // 3. Subscribe via the service worker and register it with the server.
-      await subscribeFresh(public_key);
+      const fresh = await subscribeFresh(public_key);
+      if (user) rememberPush(user.id, fresh);
       setSubscribed(true);
     } catch (err) {
       console.error("[push] Failed to enable notifications:", err);
@@ -138,7 +122,7 @@ export function usePushNotifications() {
     } finally {
       setLoading(false);
     }
-  }, [permission]);
+  }, [permission, user]);
 
   const disable = useCallback(async () => {
     setLoading(true);
@@ -153,6 +137,7 @@ export function usePushNotifications() {
         });
         await subscription.unsubscribe();
       }
+      forgetPush();
       setSubscribed(false);
     } catch (err) {
       console.error("[push] Failed to disable notifications:", err);
@@ -200,7 +185,8 @@ export function usePushNotifications() {
         setTestResult(result);
         return;
       }
-      await subscribeFresh(public_key);
+      const fresh = await subscribeFresh(public_key);
+      if (user) rememberPush(user.id, fresh);
       setSubscribed(true);
       const retest = await api.post<PushTestResult>("/api/push/test", {
         endpoint: (await registration.pushManager.getSubscription())?.endpoint,
@@ -216,7 +202,7 @@ export function usePushNotifications() {
     } finally {
       setTesting(false);
     }
-  }, []);
+  }, [user]);
 
   return {
     permission,
@@ -259,15 +245,4 @@ async function subscribeFresh(publicKey: string): Promise<PushSubscription> {
   });
   await api.post("/api/push/subscribe", subscription.toJSON());
   return subscription;
-}
-
-function urlBase64ToUint8Array(base64String: string): Uint8Array {
-  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
-  const rawData = atob(base64);
-  const outputArray = new Uint8Array(rawData.length);
-  for (let i = 0; i < rawData.length; ++i) {
-    outputArray[i] = rawData.charCodeAt(i);
-  }
-  return outputArray;
 }

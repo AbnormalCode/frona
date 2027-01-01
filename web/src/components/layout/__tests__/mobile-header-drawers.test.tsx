@@ -65,12 +65,21 @@ describe("mobile header drawers", () => {
   });
 
   it.each(["About", "Logout"])("closes the account drawer on %s", async label => {
+    let finishLogout!: () => void;
+    if (label === "Logout") {
+      mocks.logout.mockReturnValueOnce(new Promise<void>(resolve => { finishLogout = resolve; }));
+    }
     render(<TopBar />);
     tap(screen.getByTitle("user@example.test"));
     tap(await screen.findByRole("button", { name: label }));
     expect(screen.queryByText("Account", { exact: true })).not.toBeInTheDocument();
     if (label === "About") expect(screen.getByRole("dialog")).toHaveTextContent("About Frona");
-    else expect(mocks.replace).toHaveBeenCalledExactlyOnceWith("/login");
+    else {
+      expect(mocks.replace).not.toHaveBeenCalled();
+      finishLogout();
+      await Promise.resolve();
+      expect(mocks.replace).toHaveBeenCalledExactlyOnceWith("/login");
+    }
   });
 
   it.each([

@@ -2,6 +2,8 @@
 
 import { Suspense, useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { useAuth } from "@/lib/auth";
+import { watchDevicePush } from "@/lib/device-push";
 import { AppGate } from "@/components/app-gate";
 import { NavigationProvider } from "@/lib/navigation-context";
 import { NotificationProvider } from "@/lib/notification-context";
@@ -19,6 +21,11 @@ export default function MainLayout({
   children: React.ReactNode;
 }) {
   const router = useRouter();
+  const { user, connectionState } = useAuth();
+
+  useEffect(() => {
+    if (user && connectionState === "online") return watchDevicePush(user.id);
+  }, [user, connectionState]);
 
   useEffect(() => {
     registerServiceWorker();
