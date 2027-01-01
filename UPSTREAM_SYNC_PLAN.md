@@ -1,3 +1,29 @@
+# Upstream check — 2027-01-01
+
+No merge needed. `fronalabs/frona` has only `main`, still at `55723c3`
+(v2026.12.0, 2026-12-12), which fork `main` (`3d6cff8`) fully contains:
+0 behind, 81 ahead. Nothing from upstream is deleted in the fork. The difference
+is 303 modified and 134 added files (+38,827 / -2,525).
+
+## Keeping the difference small
+
+1. **On each upstream change, merge** `upstream/main` with a merge commit (never
+   squash or rebase a sync, including when merging its pull request). Do it per
+   release at the latest.
+2. **Test the behaviour ported into `agent/harness/managed_chat.rs`** (run
+   limits, shared agents and credential delegation, text-only image handling,
+   voice-note transcription, push notifications). The next upstream rewrite of
+   this path could drop them without a merge conflict.
+3. **Move large fork additions out of upstream files**, leaving small hooks:
+   `api/routes/voice/websocket.rs` (+1186), `tool/mcp/service.rs` (+927),
+   `notification/service.rs` (+454), `request_credentials.rs` (+371). Do one per
+   pull request, when that area is next being changed.
+4. **New fork features go in new files.**
+5. **Offer general fixes upstream** (PWA, mobile layout, build fixes), so they
+   stop being fork differences once accepted.
+
+---
+
 # Upstream merge — v2026.12.0 (2026-12-25)
 
 `upstream/main` (`55723c3`) is merged on `claude/sweet-mccarthy-trobwe`. The
