@@ -355,7 +355,7 @@ impl ManageAppTool {
                     action: action.to_string(),
                 },
                 level,
-                title.to_string(),
+                crate::notification::agent_title(Some(&ctx.agent.name), title),
                 String::new(),
             )
             .await;

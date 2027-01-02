@@ -1113,6 +1113,17 @@ impl Harness {
             _ => None,
         };
 
+        // All requests in this pause came from the same agent.
+        let agent_name = match agent_id {
+            Some(id) => self
+                .agent_service
+                .find_by_id(id)
+                .await
+                .ok()
+                .flatten()
+                .map(|a| a.name),
+            None => None,
+        };
         for (tool_call_id, h) in pending {
             let (title, body) = hitl_notification_text(h);
             // A question with set answers can be answered from the
@@ -1139,7 +1150,7 @@ impl Harness {
                         chat_id: chat_id.to_string(),
                     },
                     NotificationLevel::Warning,
-                    title,
+                    crate::notification::agent_title(agent_name.as_deref(), title),
                     body,
                     choices,
                 )
@@ -1160,18 +1171,17 @@ impl Harness {
 }
 
 /// Build a concise notification title/body from a pending HITL.
-fn hitl_notification_text(h: &crate::inference::hitl::Hitl) -> (String, String) {
+fn hitl_notification_text(h: &crate::inference::hitl::Hitl) -> (&'static str, String) {
     use crate::inference::hitl::HitlRequest;
     let title = match &h.request {
         HitlRequest::Credential { .. } | HitlRequest::Credentials { .. } => {
             "Credential access needed"
         }
-        HitlRequest::Takeover { .. } => "Agent needs you to take over",
+        HitlRequest::Takeover { .. } => "Takeover requested",
         HitlRequest::App { .. } => "App deployment needs approval",
-        HitlRequest::Question { .. } => "Agent needs your input",
+        HitlRequest::Question { .. } => "Question",
         HitlRequest::Skills { .. } => "Skill install needs approval",
-    }
-    .to_string();
+    };
     // The HITL prompt is the most useful body; trim it to a sane length.
     let body: String = h.prompt.chars().take(200).collect();
     (title, body)
