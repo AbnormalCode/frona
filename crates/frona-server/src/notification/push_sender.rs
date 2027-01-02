@@ -481,7 +481,7 @@ mod tests {
                 chat_id: "c1".into(),
             },
             level: crate::notification::models::NotificationLevel::Warning,
-            title: "Agent needs your input".into(),
+            title: crate::notification::agent_title(Some("Nova"), "Question"),
             body: "Courier needs a signature".into(),
             read: false,
             created_at: chrono::Utc::now(),
@@ -493,6 +493,7 @@ mod tests {
         let payload = PushSender::payload(&notification(), &PushExtras::default());
         assert!(payload.get("image").is_none());
         assert!(payload.get("actions").is_none());
+        assert_eq!(payload["title"], "Nova — Question");
         assert_eq!(payload["url"], "/chat?id=c1");
     }
 
