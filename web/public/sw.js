@@ -309,44 +309,12 @@ function askToNavigate(client, targetUrl) {
   });
 }
 
-// Handle subscription expiration / pushsubscriptionchange.
+// Only signed-in pages have the bearer token. With no open page, the
+// next authenticated launch reconciles the browser subscription.
 self.addEventListener("pushsubscriptionchange", (event) => {
   event.waitUntil(
-    (async () => {
-      const registration = await self.registration;
-      const subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: await getVapidKey(),
-      });
-      await sendSubscriptionToServer(subscription);
-    })(),
+    clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
+      for (const client of windows) client.postMessage({ type: "frona:push-change" });
+    }),
   );
 });
-
-async function getVapidKey() {
-  const res = await fetch("/api/push/vapid-public-key", {
-    credentials: "include",
-  });
-  const data = await res.json();
-  return urlBase64ToUint8Array(data.public_key);
-}
-
-async function sendSubscriptionToServer(subscription) {
-  await fetch("/api/push/subscribe", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify(subscription),
-  });
-}
-
-function urlBase64ToUint8Array(base64String) {
-  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
-  const rawData = atob(base64);
-  const outputArray = new Uint8Array(rawData.length);
-  for (let i = 0; i < rawData.length; ++i) {
-    outputArray[i] = rawData.charCodeAt(i);
-  }
-  return outputArray;
-}

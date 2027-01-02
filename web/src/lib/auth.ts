@@ -8,6 +8,7 @@ import {
   useCallback,
   createElement,
 } from "react";
+import { clearDevicePush } from "./device-push";
 import { api, setAccessToken, onSessionExpired, ApiError } from "./api-client";
 import type {
   UserInfo,
@@ -32,7 +33,7 @@ interface AuthContextValue {
   login: (req: LoginRequest) => Promise<void>;
   register: (req: RegisterRequest) => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
   revalidate: () => Promise<void>;
   initiateSso: () => void;
 }
@@ -155,6 +156,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const logout = useCallback(async () => {
+    await clearDevicePush().catch((err) => console.warn("[push] Logout cleanup failed", err));
     await api.post("/api/auth/logout", {}).catch(() => {});
     setAccessToken(null);
     setUser(null);

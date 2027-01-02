@@ -71,8 +71,8 @@ export function TopBar() {
     return () => { cancelled = true; };
   }, [user]);
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     router.replace("/login");
   };
 

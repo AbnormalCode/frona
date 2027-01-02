@@ -1,5 +1,11 @@
 "use client";
 
+let viewedTask: { id: string; chat_id: string | null } | null = null;
+
+export function setViewedTask(task: typeof viewedTask) {
+  viewedTask = task;
+}
+
 let reloadingForSw = false;
 let foregroundResponderInstalled = false;
 let navigateHandler: ((path: string) => void) | null = null;
@@ -72,7 +78,13 @@ function isViewing(targetUrl: string): boolean {
     // Chat deep-links identify the conversation by `?id=`; a different chat is
     // a different page as far as notifications are concerned.
     const current = new URLSearchParams(window.location.search);
-    return current.get("id") === target.searchParams.get("id");
+    const task = current.get("task");
+    const targetTask = target.searchParams.get("task");
+    if (targetTask) return targetTask === task;
+    const chat = current.get("id") ??
+      (task && viewedTask?.id === task ? viewedTask.chat_id : null);
+    const targetChat = target.searchParams.get("id");
+    return targetChat ? targetChat === chat : !task && !chat;
   } catch {
     return false;
   }

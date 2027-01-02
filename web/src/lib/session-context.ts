@@ -8,6 +8,7 @@ import {
   useCallback,
   createElement,
 } from "react";
+import { setViewedTask } from "./sw-register";
 import { useSearchParams } from "next/navigation";
 import { api, getTask } from "./api-client";
 import { sseBus, type GlobalSSEEvent } from "./sse-event-bus";
@@ -50,6 +51,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [activeTask, setActiveTask] = useState<TaskResponse | null>(null);
   const activeChatId = chatIdParam ?? activeTask?.chat_id ?? null;
   const activeTaskId = taskIdParam;
+  useEffect(() => {
+    setViewedTask(activeTask);
+    return () => setViewedTask(null);
+  }, [activeTask]);
   const [activeChat, setActiveChat] = useState<ChatResponse | null>(null);
   const systemAgent = useSystemAgent();
   const agentId = activeChat?.agent_id ?? agentParam ?? systemAgent.id;
